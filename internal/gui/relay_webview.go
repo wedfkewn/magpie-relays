@@ -4,8 +4,6 @@ package gui
 
 import (
 	"errors"
-
-	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 func openRelayLoginWindow(w Windows, site RelaySite) error {
