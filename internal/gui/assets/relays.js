@@ -71,6 +71,8 @@
     savingSite: false,
     siteModalError: "",
     confirmDeleteSite: false,
+    confirmDeleteSiteId: "",
+    deletingSiteId: "",
 
     records: [],
     loadingRecords: false,
@@ -228,6 +230,7 @@
     st.revealingId = "";
     st.renamingId = "";
     st.confirmDeleteId = "";
+    st.confirmDeleteSiteId = "";
     st.catalog = null;
     st.modalOpen = false;
   }
@@ -865,23 +868,35 @@
     }
   }
 
-  async function deleteActiveSite() {
-    if (!st.editingSiteId) return;
+  async function deleteSiteById(siteId) {
+    if (!siteId || st.deletingSiteId) return;
+    st.deletingSiteId = siteId;
     st.savingSite = true;
     st.siteModalError = "";
     render();
     try {
-      const res = await api("relays/sites/delete", { id: st.editingSiteId });
+      const targetName = st.sites.find((s) => s.id === siteId)?.name || "";
+      const res = await api("relays/sites/delete", { id: siteId });
       st.sites = res?.sites || [];
       st.siteModalOpen = false;
-      st.activeSiteId = st.sites[0]?.id || "";
-      resetSiteViewState();
-      setToast("ok", "已删除站点");
+      st.confirmDeleteSite = false;
+      st.confirmDeleteSiteId = "";
+      if (st.activeSiteId === siteId || !st.sites.some((s) => s.id === st.activeSiteId)) {
+        st.activeSiteId = st.sites[0]?.id || "";
+        try {
+          if (st.activeSiteId) localStorage.setItem("magpie-active-relay", st.activeSiteId);
+          else localStorage.removeItem("magpie-active-relay");
+        } catch {}
+        resetSiteViewState();
+      }
+      setToast("ok", targetName ? `已删除站点 ${targetName}` : "已删除站点");
       render();
-      await refreshProfile(false);
+      if (st.activeSiteId) await refreshProfile(false);
     } catch (e) {
-      st.siteModalError = String(e?.message || e);
+      if (st.siteModalOpen) st.siteModalError = String(e?.message || e);
+      else setToast("err", String(e?.message || e));
     } finally {
+      st.deletingSiteId = "";
       st.savingSite = false;
       render();
     }
@@ -963,6 +978,27 @@
     editSiteB.type = "button";
     editSiteB.onclick = () => openSiteModal(site);
     titleRow.append(title, kindBadge, editSiteB);
+    if (st.confirmDeleteSiteId === site.id) {
+      const yesDelSite = el("button", "text relay-inline-btn relay-danger-text", st.deletingSiteId === site.id ? "删除中…" : "确认删除");
+      yesDelSite.type = "button";
+      yesDelSite.disabled = st.deletingSiteId === site.id;
+      yesDelSite.onclick = () => void deleteSiteById(site.id);
+      const noDelSite = el("button", "text relay-inline-btn", "取消");
+      noDelSite.type = "button";
+      noDelSite.onclick = () => {
+        st.confirmDeleteSiteId = "";
+        render();
+      };
+      titleRow.append(yesDelSite, noDelSite);
+    } else {
+      const delSiteB = el("button", "text danger relay-inline-btn", "删除");
+      delSiteB.type = "button";
+      delSiteB.onclick = () => {
+        st.confirmDeleteSiteId = site.id;
+        render();
+      };
+      titleRow.append(delSiteB);
+    }
 
     const urlLine = el("div", "relay-url", site.baseUrl);
     const sub = el("div", "relay-sub");
@@ -1574,8 +1610,9 @@
 
     const head = el("div", "relay-dialog-head");
     head.append(el("h2", "relay-dialog-title", isEdit ? `站点设置（${editingSite?.name || ""}）` : "添加中转站面板"));
-    const closeX = el("button", "text relay-dialog-close", "✕");
+    const closeX = el("button", "relay-dialog-close", "×");
     closeX.type = "button";
+    closeX.setAttribute("aria-label", "关闭");
     closeX.onclick = () => {
       st.siteModalOpen = false;
       render();
@@ -1586,7 +1623,7 @@
     const body = el("div", "relay-dialog-body");
 
     const urlField = el("div", "relay-field");
-    urlField.append(el("span", "label", "站点地址"));
+    urlField.append(el("span", "relay-field-label", "站点地址"));
     const urlRow = el("div", "relay-form-row");
     const urlInp = el("input", "relay-input");
     urlInp.dataset.relayFocus = "site-url";
@@ -1595,7 +1632,10 @@
     urlInp.oninput = (e) => {
       st.siteURL = e.target.value;
     };
-    const detBtn = el("button", "text", st.detectingSite ? "识别中…" : "自动识别");
+    urlInp.onkeydown = (e) => {
+      if (e.key === "Enter") void detectSite();
+    };
+    const detBtn = el("button", "text action relay-detect-btn", st.detectingSite ? "识别中…" : "自动识别");
     detBtn.type = "button";
     detBtn.disabled = st.detectingSite;
     detBtn.onclick = () => void detectSite();
@@ -1606,9 +1646,24 @@
     }
     body.append(urlField);
 
-    const grid = el("div", "relay-form-grid");
+    const kindField = el("div", "relay-field");
+    kindField.append(el("span", "relay-field-label", "面板类型"));
+    const kindSegs = el("div", "relay-kind-segs");
+    for (const opt of KIND_OPTIONS) {
+      const b = el("button", "opt" + (opt.id === st.siteKind ? " on" : ""), opt.label);
+      b.type = "button";
+      b.onclick = () => {
+        st.siteKind = opt.id;
+        render();
+      };
+      kindSegs.append(b);
+    }
+    kindField.append(kindSegs);
+    body.append(kindField);
+
+    const basicGrid = el("div", "relay-form-grid");
     const nameField = el("div", "relay-field");
-    nameField.append(el("span", "label", "显示名称"));
+    nameField.append(el("span", "relay-field-label", "显示名称"));
     const nameInp = el("input", "relay-input");
     nameInp.dataset.relayFocus = "site-name";
     nameInp.placeholder = "留空使用域名";
@@ -1618,29 +1673,26 @@
     };
     nameField.append(nameInp);
 
-    const kindField = el("div", "relay-field");
-    kindField.append(el("span", "label", "面板类型"));
-    const sel = el("select", "relay-select");
-    for (const opt of KIND_OPTIONS) {
-      const o = el("option", "", opt.label);
-      o.value = opt.id;
-      if (opt.id === st.siteKind) o.selected = true;
-      sel.append(o);
-    }
-    sel.onchange = (e) => {
-      st.siteKind = e.target.value;
-      render();
+    const rField = el("div", "relay-field");
+    rField.append(el("span", "relay-field-label", "充值页面地址（可选）"));
+    const rInp = el("input", "relay-input");
+    rInp.dataset.relayFocus = "site-recharge";
+    rInp.placeholder = "留空自动推断";
+    rInp.value = st.siteRechargeURL;
+    rInp.oninput = (e) => {
+      st.siteRechargeURL = e.target.value;
     };
-    kindField.append(sel);
-    grid.append(nameField, kindField);
-    body.append(grid);
+    rField.append(rInp);
+    basicGrid.append(nameField, rField);
+    body.append(basicGrid);
 
     if (st.siteKind !== "sub2api") {
       const adv = el("div", "relay-form-grid");
       const qField = el("div", "relay-field");
-      qField.append(el("span", "label", "Quota 单位（每 $1）"));
+      qField.append(el("span", "relay-field-label", "Quota 单位（每 $1）"));
       const qInp = el("input", "relay-input");
       qInp.dataset.relayFocus = "site-quota";
+      qInp.inputMode = "numeric";
       qInp.value = st.siteQuotaUnit;
       qInp.oninput = (e) => {
         st.siteQuotaUnit = e.target.value;
@@ -1648,7 +1700,7 @@
       qField.append(qInp);
 
       const hField = el("div", "relay-field");
-      hField.append(el("span", "label", "用户 ID 请求头（可选）"));
+      hField.append(el("span", "relay-field-label", "用户 ID 请求头（可选）"));
       const hInp = el("input", "relay-input");
       hInp.dataset.relayFocus = "site-header";
       hInp.placeholder = st.siteKind === "veloera" ? "Veloera-User" : "New-Api-User";
@@ -1661,31 +1713,27 @@
       body.append(adv);
     }
 
-    const rField = el("div", "relay-field");
-    rField.append(el("span", "label", "充值页面地址（可选）"));
-    const rInp = el("input", "relay-input");
-    rInp.dataset.relayFocus = "site-recharge";
-    rInp.placeholder = "留空按面板类型自动推断";
-    rInp.value = st.siteRechargeURL;
-    rInp.oninput = (e) => {
-      st.siteRechargeURL = e.target.value;
-    };
-    rField.append(rInp);
-    body.append(rField);
-
     if (st.siteModalError) body.append(el("div", "relay-dialog-error", st.siteModalError));
     dlg.append(body);
 
     const foot = el("div", "relay-dialog-foot");
     if (isEdit) {
       if (st.confirmDeleteSite) {
-        const yDel = el("button", "text relay-danger-text", "确认删除站点");
+        const yDel = el("button", "text danger relay-danger-text", st.deletingSiteId === st.editingSiteId ? "删除中…" : "确认删除站点");
         yDel.type = "button";
         yDel.disabled = st.savingSite;
-        yDel.onclick = () => void deleteActiveSite();
-        foot.append(yDel);
+        yDel.onclick = () => void deleteSiteById(st.editingSiteId);
+        const nDel = el("button", "text", "保留");
+        nDel.type = "button";
+        nDel.onclick = () => {
+          st.confirmDeleteSite = false;
+          render();
+        };
+        const delRow = el("div", "relay-row-actions");
+        delRow.append(yDel, nDel);
+        foot.append(delRow);
       } else {
-        const dBtn = el("button", "text relay-danger-text", "删除站点");
+        const dBtn = el("button", "text danger relay-danger-text", "删除站点");
         dBtn.type = "button";
         dBtn.onclick = () => {
           st.confirmDeleteSite = true;
