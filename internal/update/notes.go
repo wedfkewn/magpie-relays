@@ -42,7 +42,7 @@ var notesFeed = Site + "/api/notes"
 // ReleasePage is version's page on GitHub, where its notes are when the
 // site can't give them (#661).
 func ReleasePage(version string) string {
-	return "https://github.com/yetone/magpie-releases/releases/tag/v" + strings.TrimPrefix(strings.TrimSpace(version), "v")
+	return "https://github.com/wedfkewn/magpie-relays/releases/tag/v" + strings.TrimPrefix(strings.TrimSpace(version), "v")
 }
 
 // NotesBetween asks the site for the notes of every release after after
@@ -89,7 +89,7 @@ func NotesBack(ctx context.Context, upto string, n int, lang string) ([]Note, er
 // GitHub's (githubNotes) when the site's fails on Automatic; on Settings'
 // GitHub only, GitHub's, and the site isn't asked.
 func askNotes(ctx context.Context, q url.Values, lang string) ([]Note, error) {
-	if os.Getenv("MAGPIE_NOTES_FEED") == "" && Source() == settings.UpdateSourceGitHub {
+	if os.Getenv("MAGPIE_NOTES_FEED") == "" {
 		return githubNotes(ctx, q, lang)
 	}
 	notes, err := siteNotes(ctx, q, lang)

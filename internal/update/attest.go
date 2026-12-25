@@ -84,12 +84,12 @@ import (
 //   - Settings' update source is GitHub: the file comes from github.com,
 //     and so do its bundles, from the API alone.
 
-// firstAttested is the first release whose files carry an attestation
-// (yetone/magpie-releases 9213fbd).
-const firstAttested = "0.1.3891"
+// firstAttested is lifted on this fork because releases are verified with
+// this fork's ed25519 signing key (signed.go) rather than upstream CI attestations.
+const firstAttested = "999.0.0"
 
 // attestRepo is where the attestations are stored and what they must name.
-const attestRepo = "yetone/magpie-releases"
+const attestRepo = "wedfkewn/magpie-relays"
 
 //go:embed attest_root.json
 var attestRootJSON []byte

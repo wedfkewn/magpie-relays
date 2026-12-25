@@ -26,9 +26,9 @@ import (
 // (and the first update into the signed era, taken by a binary that has no
 // key yet) are checked by SHA-256 from the feed as before.
 
-// signingKey is the public half (base64, raw 32 bytes) of the release
-// signing key. A var for tests.
-var signingKey = "3XuYQEohIRDF+zxGQry1iXGZ1cfKYFX3vsST6GSSbYQ="
+// signingKey is the public half (base64, raw 32 bytes) of this fork's
+// release signing key. A var for tests.
+var signingKey = "Pyv5MKYgOdYfIyJUgwhk8sB5Wje+c3uhFb3EXKFnjVk="
 
 // firstSigned is the first release published with a SHA256SUMS.sig.
 const firstSigned = "0.1.3862"

@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/yetone/magpie/internal/settings"
 	"github.com/yetone/magpie/internal/source"
 )
 
@@ -37,7 +36,7 @@ import (
 // signature as any other release is.
 
 // releaseRepo is where releases are published.
-const releaseRepo = "yetone/magpie-releases"
+const releaseRepo = "wedfkewn/magpie-relays"
 
 // feedWait is how long the feed has to answer when GitHub stands behind
 // it: a network that drops usemagpie.ai's packets would otherwise hold
@@ -54,7 +53,7 @@ const maxSmall = 1 << 20
 // <channel>.json ({"version": "0.1.5000", "urgent": false}) on that
 // branch. Vars for tests.
 var (
-	channelsRepo = "yetone/magpie"
+	channelsRepo = "wedfkewn/magpie-relays"
 	channelsRef  = "channels"
 )
 
@@ -65,22 +64,21 @@ func fallsBack(ctx context.Context) bool {
 }
 
 // githubOnly says whether the release is read from GitHub alone, with no
-// try at the feed: Settings' GitHub only, on the default feed, on every
-// channel (Stable's and Daily's pick read from GitHub too).
+// try at the upstream site feed: this fork publishes exclusively to
+// wedfkewn/magpie-relays on GitHub, while still honoring MAGPIE_UPDATE_FEED.
 func githubOnly() bool {
-	return Feed() == siteFeed && Source() == settings.UpdateSourceGitHub
+	return Feed() == siteFeed
 }
 
 // githubLatest is channel's release as GitHub gives it, verified: the
-// newest on every version (""), the pick GitHub keeps on Stable or Daily.
+// newest on every version (""), the pick GitHub keeps on Stable or Daily
+// (falling back to the latest release when this fork has no channels branch).
 func githubLatest(ctx context.Context, lang, channel string) (*Release, error) {
 	want := ""
 	if channel != "" {
-		v, err := githubPick(ctx, channel)
-		if err != nil {
-			return nil, err
+		if v, err := githubPick(ctx, channel); err == nil {
+			want = "v" + v
 		}
-		want = "v" + v
 	}
 	tag, notes, page, files, err := githubTag(ctx, want)
 	if err != nil {
