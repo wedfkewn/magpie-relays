@@ -22,12 +22,22 @@
     showTokenInput: false,
     tokenInput: "",
     userIdInput: "",
+    pasteSummary: "",
     loggingInToken: false,
+
+    overview: null,
+    loadingOverview: false,
+    checkingInAll: false,
+    autoCheckedOnce: false,
 
     keysLoaded: false,
     loadingKeys: false,
     keysError: "",
     keys: [],
+    keySearch: "",
+    keyStatusFilter: "all",
+    keyTestResults: {},
+    testingKeyId: "",
     revealed: {},
     revealingId: "",
     copiedId: "",
@@ -36,6 +46,18 @@
     savingRenameId: "",
     confirmDeleteId: "",
     deletingId: "",
+
+    // Key Edit Modal
+    keyEditOpen: false,
+    keyEditItem: null,
+    keyEditName: "",
+    keyEditStatus: "active",
+    keyEditUnlimited: true,
+    keyEditQuotaUSD: "",
+    keyEditNeverExpire: true,
+    keyEditExpireDate: "",
+    savingKeyEdit: false,
+    keyEditError: "",
 
     catalog: null,
     loadingCatalog: false,
@@ -54,6 +76,8 @@
     selectedAgents: {},
     submittingModal: false,
     modalError: "",
+    modalTestResult: null,
+    modalTesting: false,
 
     // Site Add / Edit Modal
     siteModalOpen: false,
@@ -66,6 +90,8 @@
     siteAuthUserId: "",
     siteRechargeURL: "",
     siteCheckin: false,
+    sitePinned: false,
+    siteAutoCheckin: false,
     detectingSite: false,
     detectHint: "",
     savingSite: false,
@@ -73,6 +99,22 @@
     confirmDeleteSite: false,
     confirmDeleteSiteId: "",
     deletingSiteId: "",
+
+    // Delete Site Confirm Modal (with optional cleanup flags)
+    deleteModalOpen: false,
+    deleteModalSiteId: "",
+    deleteRemoveRecords: false,
+    deleteRemoveProviders: false,
+
+    // Export / Import Sites Modal
+    ioModalOpen: false,
+    ioTab: "export", // "export" | "import"
+    ioExportText: "",
+    ioImportText: "",
+    ioOverwrite: false,
+    ioBusy: false,
+    ioError: "",
+    ioResult: "",
 
     records: [],
     loadingRecords: false,
@@ -221,11 +263,18 @@
     st.loginError = "";
     st.showTokenInput = false;
     st.tokenInput = "";
+    st.pasteSummary = "";
     st.userIdInput = activeSite()?.authUserId || "";
     st.keysLoaded = false;
     st.loadingKeys = false;
     st.keysError = "";
     st.keys = [];
+    st.keySearch = "";
+    st.keyStatusFilter = "all";
+    st.keyTestResults = {};
+    st.testingKeyId = "";
+    st.keyEditOpen = false;
+    st.keyEditItem = null;
     st.revealed = {};
     st.revealingId = "";
     st.renamingId = "";
@@ -233,6 +282,8 @@
     st.confirmDeleteSiteId = "";
     st.catalog = null;
     st.modalOpen = false;
+    st.modalTestResult = null;
+    st.modalTesting = false;
   }
 
   async function selectSite(siteId) {
@@ -400,32 +451,336 @@
     }
   }
 
+  let pastePreviewTimer = null;
+
+  function schedulePastePreview() {
+    clearTimeout(pastePreviewTimer);
+    const raw = st.tokenInput.trim();
+    const site = activeSite();
+    if (!raw || !site) {
+      st.pasteSummary = "";
+      return;
+    }
+    pastePreviewTimer = setTimeout(async () => {
+      try {
+        const res = await api("relays/login/paste", {
+          siteId: site.id,
+          raw,
+          userId: st.userIdInput.trim(),
+          preview: true,
+        });
+        if (st.tokenInput.trim() === raw) {
+          st.pasteSummary = res?.summary || "";
+          if (res?.userId && !st.userIdInput.trim()) {
+            st.userIdInput = res.userId;
+          }
+          const hintEl = document.querySelector("[data-relay-paste-hint]");
+          if (hintEl) {
+            hintEl.textContent = st.pasteSummary ? `已识别：${st.pasteSummary}` : "";
+            hintEl.className = st.pasteSummary ? "relay-paste-hint ok" : "relay-paste-hint";
+          }
+        }
+      } catch {
+        st.pasteSummary = "";
+      }
+    }, 220);
+  }
+
   async function submitTokenLogin() {
     const site = activeSite();
-    const tok = st.tokenInput.trim();
-    if (!site || !tok || st.loggingInToken) return;
+    const raw = st.tokenInput.trim();
+    if (!site || !raw || st.loggingInToken) return;
     st.loggingInToken = true;
     st.loginError = "";
     render();
     try {
-      const res = await api("relays/login/token", {
+      const res = await api("relays/login/paste", {
         siteId: site.id,
-        token: tok,
+        raw,
         userId: st.userIdInput.trim(),
       });
       st.loggedIn = !!res?.loggedIn;
       st.authMode = res?.authMode || "";
       st.profile = res?.profile || null;
       st.tokenInput = "";
+      st.pasteSummary = "";
       st.showTokenInput = false;
-      setToast("ok", `${site.name} 登录成功`);
-      await Promise.all([loadSites(true), loadKeys()]);
+      setToast("ok", `${site.name} 登录成功${res?.summary ? `（${res.summary}）` : ""}`);
+      await Promise.all([loadSites(true), loadKeys(), refreshOverview(false)]);
     } catch (e) {
       st.loginError = String(e?.message || e);
     } finally {
       st.loggingInToken = false;
       render();
     }
+  }
+
+  async function refreshOverview(probeOffline) {
+    if (st.loadingOverview || !st.sites.length) return;
+    st.loadingOverview = true;
+    render();
+    try {
+      const res = await api("relays/overview", { probeOffline: !!probeOffline });
+      st.overview = res || null;
+      if (res?.sites && st.activeSiteId) {
+        const cur = res.sites.find((x) => x.siteId === st.activeSiteId);
+        if (cur && cur.loggedIn && typeof cur.balance === "number" && st.profile) {
+          st.profile.balance = cur.balance;
+          if (typeof cur.usedQuota === "number") st.profile.usedQuota = cur.usedQuota;
+          if (cur.checkin) st.profile.checkin = cur.checkin;
+        }
+      }
+    } catch (e) {
+      if (probeOffline) setToast("err", `总览刷新失败：${e?.message || e}`);
+    } finally {
+      st.loadingOverview = false;
+      render();
+    }
+  }
+
+  async function doCheckinAll(onlyAuto) {
+    if (st.checkingInAll || !st.sites.length) return;
+    st.checkingInAll = true;
+    if (!onlyAuto) render();
+    try {
+      const res = await api("relays/checkin-all", { onlyAuto: !!onlyAuto });
+      const items = res?.results || [];
+      const okCount = items.filter((x) => x.status === "ok").length;
+      const alreadyCount = items.filter((x) => x.status === "already").length;
+      const errItems = items.filter((x) => x.status === "error");
+      if (!onlyAuto) {
+        const parts = [];
+        if (okCount) parts.push(`成功 ${okCount}`);
+        if (alreadyCount) parts.push(`已签 ${alreadyCount}`);
+        if (errItems.length) parts.push(`失败 ${errItems.length}`);
+        const msg = parts.length ? `全部签到完成：${parts.join(" · ")}` : "暂无需要签到的站点";
+        setToast(errItems.length ? "warn" : "ok", msg);
+      } else if (okCount > 0) {
+        setToast("ok", `每日自动签到完成：成功 ${okCount} 个站点`);
+      }
+      if (okCount > 0 || alreadyCount > 0 || !onlyAuto) {
+        await Promise.all([refreshOverview(false), refreshProfile(true)]);
+      }
+    } catch (e) {
+      if (!onlyAuto) setToast("err", String(e?.message || e));
+    } finally {
+      st.checkingInAll = false;
+      render();
+    }
+  }
+
+  function overviewForSite(siteId) {
+    return st.overview?.sites?.find((x) => x.siteId === siteId) || null;
+  }
+
+  function openKeyEditModal(item) {
+    st.keyEditOpen = true;
+    st.keyEditItem = item;
+    st.keyEditName = item.name || "";
+    st.keyEditStatus = item.status === "disabled" ? "disabled" : "active";
+    st.keyEditUnlimited = !!item.unlimitedQuota;
+    st.keyEditQuotaUSD = typeof item.remainQuota === "number" ? String(item.remainQuota) : "";
+    const exp = item.expiredTime;
+    if (!exp || exp <= 0) {
+      st.keyEditNeverExpire = true;
+      st.keyEditExpireDate = "";
+    } else {
+      st.keyEditNeverExpire = false;
+      const d = new Date(exp * 1000);
+      const pad = (n) => String(n).padStart(2, "0");
+      st.keyEditExpireDate = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    }
+    st.keyEditError = "";
+    render();
+  }
+
+  async function submitKeyEdit() {
+    const site = activeSite();
+    const item = st.keyEditItem;
+    if (!site || !item || item.id === undefined || st.savingKeyEdit) return;
+    const name = st.keyEditName.trim();
+    if (!name) {
+      st.keyEditError = "Key 名称不能为空";
+      render();
+      return;
+    }
+    const body = { siteId: site.id, id: item.id, name, status: st.keyEditStatus };
+    if (isOneAPI(site)) {
+      body.unlimitedQuota = !!st.keyEditUnlimited;
+      if (!st.keyEditUnlimited) {
+        const val = Number(st.keyEditQuotaUSD);
+        if (!Number.isFinite(val) || val < 0) {
+          st.keyEditError = "请输入有效的非负美元额度";
+          render();
+          return;
+        }
+        body.remainQuota = val;
+      }
+      if (st.keyEditNeverExpire) {
+        body.expiredTime = -1;
+      } else if (st.keyEditExpireDate) {
+        const dt = new Date(`${st.keyEditExpireDate}T23:59:59`);
+        if (Number.isNaN(dt.getTime())) {
+          st.keyEditError = "过期日期无效";
+          render();
+          return;
+        }
+        body.expiredTime = Math.floor(dt.getTime() / 1000);
+      }
+    }
+    st.savingKeyEdit = true;
+    st.keyEditError = "";
+    render();
+    try {
+      await api("relays/keys/update", body);
+      st.keyEditOpen = false;
+      st.keyEditItem = null;
+      setToast("ok", "已更新 API Key");
+      await loadKeys();
+    } catch (e) {
+      if (handleAuthExpired(e)) return;
+      st.keyEditError = String(e?.message || e);
+    } finally {
+      st.savingKeyEdit = false;
+      render();
+    }
+  }
+
+  async function testKeyRow(rowId, item) {
+    const site = activeSite();
+    if (!site || st.testingKeyId) return;
+    st.testingKeyId = rowId;
+    render();
+    try {
+      const res = await api("relays/keys/test", {
+        siteId: site.id,
+        id: item.id || 0,
+        key: item.masked ? "" : item.key,
+        platform: "openai",
+        deep: false,
+      });
+      st.keyTestResults[rowId] = res;
+      setToast(res?.ok ? "ok" : "err", res?.ok ? `测活通过 · ${res.latencyMs}ms` : `测活失败：${res?.message || "未知错误"}`);
+    } catch (e) {
+      st.keyTestResults[rowId] = { ok: false, message: String(e?.message || e) };
+      setToast("err", String(e?.message || e));
+    } finally {
+      st.testingKeyId = "";
+      render();
+    }
+  }
+
+  async function testModalKey() {
+    const site = activeSite();
+    const item = st.importItem;
+    if (!site || !item || st.modalTesting) return;
+    st.modalTesting = true;
+    st.modalTestResult = null;
+    render();
+    try {
+      const res = await api("relays/keys/test", {
+        siteId: site.id,
+        id: item.id || 0,
+        key: item.masked ? "" : item.key,
+        platform: st.selectedPlatform || "openai",
+        model: st.selectedModel || "",
+        deep: !!st.selectedModel,
+      });
+      st.modalTestResult = res;
+    } catch (e) {
+      st.modalTestResult = { ok: false, message: String(e?.message || e) };
+    } finally {
+      st.modalTesting = false;
+      render();
+    }
+  }
+
+  async function moveSiteOrder(siteId, delta) {
+    const idx = st.sites.findIndex((s) => s.id === siteId);
+    const target = idx + delta;
+    if (idx < 0 || target < 0 || target >= st.sites.length) return;
+    if (st.sites[idx].pinned !== st.sites[target].pinned) return;
+    const ids = st.sites.map((s) => s.id);
+    [ids[idx], ids[target]] = [ids[target], ids[idx]];
+    try {
+      const res = await api("relays/sites/reorder", { ids });
+      st.sites = res?.sites || st.sites;
+      render();
+    } catch (e) {
+      setToast("err", String(e?.message || e));
+    }
+  }
+
+  async function openIOModal(tab) {
+    st.ioModalOpen = true;
+    st.ioTab = tab || "export";
+    st.ioError = "";
+    st.ioResult = "";
+    if (st.ioTab === "export") {
+      await loadExportJSON();
+    }
+    render();
+  }
+
+  async function loadExportJSON() {
+    st.ioBusy = true;
+    st.ioError = "";
+    render();
+    try {
+      const res = await api("relays/sites/export");
+      st.ioExportText = JSON.stringify(res, null, 2);
+    } catch (e) {
+      st.ioError = String(e?.message || e);
+    } finally {
+      st.ioBusy = false;
+      render();
+    }
+  }
+
+  async function submitSitesImport() {
+    if (st.ioBusy) return;
+    let bundle = null;
+    try {
+      bundle = JSON.parse(st.ioImportText.trim());
+    } catch {
+      st.ioError = "JSON 格式无效，请检查内容";
+      render();
+      return;
+    }
+    if (!bundle || !Array.isArray(bundle.sites)) {
+      st.ioError = "缺少 sites 数组字段";
+      render();
+      return;
+    }
+    st.ioBusy = true;
+    st.ioError = "";
+    st.ioResult = "";
+    render();
+    try {
+      const res = await api("relays/sites/import", { bundle, overwrite: st.ioOverwrite });
+      st.sites = res?.sites || st.sites;
+      const parts = [`新增 ${res?.added || 0}`, `更新 ${res?.updated || 0}`, `跳过 ${res?.skipped || 0}`];
+      st.ioResult = `导入完成：${parts.join(" · ")}${res?.errors?.length ? `（${res.errors.length} 项错误：${res.errors.join("; ")}）` : ""}`;
+      if (!st.activeSiteId && st.sites.length) {
+        st.activeSiteId = st.sites[0].id;
+      }
+      setToast("ok", `站点导入完成：${parts.join(" · ")}`);
+      await refreshOverview(false);
+    } catch (e) {
+      st.ioError = String(e?.message || e);
+    } finally {
+      st.ioBusy = false;
+      render();
+    }
+  }
+
+  function openDeleteSiteModal(siteId) {
+    st.deleteModalOpen = true;
+    st.deleteModalSiteId = siteId;
+    st.deleteRemoveRecords = false;
+    st.deleteRemoveProviders = false;
+    st.confirmDeleteSiteId = "";
+    render();
   }
 
   async function logout() {
@@ -621,6 +976,8 @@
     st.modelQuery = "";
     st.selectedAgents = {};
     st.modalError = "";
+    st.modalTestResult = null;
+    st.modalTesting = false;
     st.modalOpen = true;
     render();
     try {
@@ -653,6 +1010,8 @@
     st.modelQuery = "";
     st.selectedAgents = {};
     st.modalError = "";
+    st.modalTestResult = null;
+    st.modalTesting = false;
     st.modalOpen = true;
     render();
     try {
@@ -780,6 +1139,8 @@
       st.siteAuthUserId = site.authUserId || "";
       st.siteRechargeURL = site.rechargeUrl || "";
       st.siteCheckin = !!site.checkinSupported;
+      st.sitePinned = !!site.pinned;
+      st.siteAutoCheckin = !!site.autoCheckin;
     } else {
       st.editingSiteId = "";
       st.siteURL = "";
@@ -790,6 +1151,8 @@
       st.siteAuthUserId = "";
       st.siteRechargeURL = "";
       st.siteCheckin = false;
+      st.sitePinned = false;
+      st.siteAutoCheckin = false;
     }
     render();
   }
@@ -844,6 +1207,8 @@
         authUserId: st.siteAuthUserId.trim(),
         rechargeUrl: st.siteRechargeURL.trim(),
         checkinSupported: st.siteCheckin,
+        pinned: st.sitePinned,
+        autoCheckin: st.siteAutoCheckin,
       });
       st.sites = res?.sites || st.sites;
       const saved = res?.site;
@@ -868,17 +1233,25 @@
     }
   }
 
-  async function deleteSiteById(siteId) {
+  async function deleteSiteById(siteId, opts) {
     if (!siteId || st.deletingSiteId) return;
+    const removeRecords = !!opts?.removeRecords;
+    const removeProviders = !!opts?.removeProviders;
     st.deletingSiteId = siteId;
     st.savingSite = true;
     st.siteModalError = "";
     render();
     try {
       const targetName = st.sites.find((s) => s.id === siteId)?.name || "";
-      const res = await api("relays/sites/delete", { id: siteId });
+      const res = await api("relays/sites/delete", {
+        id: siteId,
+        removeRecords,
+        removeProviders,
+      });
       st.sites = res?.sites || [];
       st.siteModalOpen = false;
+      st.deleteModalOpen = false;
+      st.deleteModalSiteId = "";
       st.confirmDeleteSite = false;
       st.confirmDeleteSiteId = "";
       if (st.activeSiteId === siteId || !st.sites.some((s) => s.id === st.activeSiteId)) {
@@ -889,9 +1262,16 @@
         } catch {}
         resetSiteViewState();
       }
-      setToast("ok", targetName ? `已删除站点 ${targetName}` : "已删除站点");
+      const extra = [];
+      if (res?.deletedRecords) extra.push(`记录 ${res.deletedRecords} 条`);
+      if (res?.deletedProviders) extra.push(`供应商 ${res.deletedProviders} 个`);
+      setToast("ok", `已删除站点 ${targetName}${extra.length ? `（同步清理 ${extra.join("、")}）` : ""}`);
       render();
-      if (st.activeSiteId) await refreshProfile(false);
+      const tasks = [refreshRecords()];
+      if (st.activeSiteId) tasks.push(refreshProfile(false));
+      if (st.sites.length) tasks.push(refreshOverview(false));
+      else st.overview = null;
+      await Promise.all(tasks);
     } catch (e) {
       if (st.siteModalOpen) st.siteModalError = String(e?.message || e);
       else setToast("err", String(e?.message || e));
@@ -941,6 +1321,58 @@
     const wrap = el("div", "relay-wrap");
     const site = activeSite();
 
+    // 0. Multi-site Overview Bar
+    if (st.sites.length > 0) {
+      const ov = el("div", "relay-overview");
+      const stats = el("div", "relay-overview-stats");
+      const loggedCnt = st.overview ? st.overview.loggedInCount : st.sites.filter((s) => s.loggedIn).length;
+      stats.append(
+        (() => {
+          const s = el("span", "relay-stat");
+          s.append(el("span", "", "站点"), el("strong", "", `${loggedCnt}/${st.sites.length}`));
+          return s;
+        })(),
+      );
+      if (st.overview) {
+        stats.append(
+          (() => {
+            const s = el("span", "relay-stat");
+            s.append(el("span", "", "总余额"), el("strong", "", `$${(st.overview.totalBalance || 0).toFixed(2)}`));
+            return s;
+          })(),
+        );
+        if (st.overview.checkinTotal > 0) {
+          const allDone = st.overview.checkinDone >= st.overview.checkinTotal;
+          stats.append(
+            (() => {
+              const s = el("span", "relay-stat");
+              s.append(el("span", "", "签到"), el("strong", allDone ? "ok" : "", `${st.overview.checkinDone}/${st.overview.checkinTotal}`));
+              return s;
+            })(),
+          );
+        }
+      }
+      const ovActs = el("div", "relay-overview-actions");
+      const refAllBtn = el("button", "text", st.loadingOverview ? "刷新中…" : "全部刷新");
+      refAllBtn.type = "button";
+      refAllBtn.disabled = st.loadingOverview;
+      refAllBtn.onclick = () => void refreshOverview(true);
+
+      const needCheckin = !!(st.overview && st.overview.checkinTotal > st.overview.checkinDone);
+      const ciAllBtn = el("button", needCheckin ? "text primary" : "text", st.checkingInAll ? "签到中…" : "全部签到");
+      ciAllBtn.type = "button";
+      ciAllBtn.disabled = st.checkingInAll;
+      ciAllBtn.onclick = () => void doCheckinAll(false);
+
+      const ioBtn = el("button", "text", "导入 / 导出");
+      ioBtn.type = "button";
+      ioBtn.onclick = () => void openIOModal("export");
+
+      ovActs.append(refAllBtn, ciAllBtn, ioBtn);
+      ov.append(stats, ovActs);
+      wrap.append(ov);
+    }
+
     // 1. Site Switcher Bar
     const tabs = el("div", "relay-tabs");
     for (const s of st.sites) {
@@ -949,7 +1381,14 @@
       const dot = el("span", "relay-dot" + (s.loggedIn ? " on" : ""));
       const nm = el("span", "", s.name);
       const kl = el("span", "relay-tab-kind", s.kindLabel || s.kind);
-      b.append(dot, nm, kl);
+      b.append(dot);
+      if (s.pinned) b.append(el("span", "relay-pin", "★"));
+      b.append(nm, kl);
+      const ovItem = overviewForSite(s.id);
+      if (ovItem && typeof ovItem.latencyMs === "number" && ovItem.latencyMs > 0) {
+        const cls = ovItem.reachable === false ? "down" : ovItem.latencyMs < 500 ? "fast" : ovItem.latencyMs < 1500 ? "slow" : "";
+        b.append(el("span", "relay-latency " + cls, ovItem.reachable === false ? "离线" : `${ovItem.latencyMs}ms`));
+      }
       b.onclick = () => void selectSite(s.id);
       tabs.append(b);
     }
@@ -958,6 +1397,12 @@
     addSiteBtn.textContent = "＋ 添加站点";
     addSiteBtn.onclick = () => openSiteModal(null);
     tabs.append(addSiteBtn);
+    if (!st.sites.length) {
+      const impBtn = el("button", "text", "导入站点 JSON");
+      impBtn.type = "button";
+      impBtn.onclick = () => void openIOModal("import");
+      tabs.append(impBtn);
+    }
     wrap.append(tabs);
 
     if (!site) {
@@ -978,27 +1423,16 @@
     editSiteB.type = "button";
     editSiteB.onclick = () => openSiteModal(site);
     titleRow.append(title, kindBadge, editSiteB);
-    if (st.confirmDeleteSiteId === site.id) {
-      const yesDelSite = el("button", "text relay-inline-btn relay-danger-text", st.deletingSiteId === site.id ? "删除中…" : "确认删除");
-      yesDelSite.type = "button";
-      yesDelSite.disabled = st.deletingSiteId === site.id;
-      yesDelSite.onclick = () => void deleteSiteById(site.id);
-      const noDelSite = el("button", "text relay-inline-btn", "取消");
-      noDelSite.type = "button";
-      noDelSite.onclick = () => {
-        st.confirmDeleteSiteId = "";
-        render();
-      };
-      titleRow.append(yesDelSite, noDelSite);
-    } else {
-      const delSiteB = el("button", "text danger relay-inline-btn", "删除");
-      delSiteB.type = "button";
-      delSiteB.onclick = () => {
-        st.confirmDeleteSiteId = site.id;
-        render();
-      };
-      titleRow.append(delSiteB);
+    const delSiteB = el("button", "text danger relay-inline-btn", "删除");
+    delSiteB.type = "button";
+    delSiteB.onclick = () => openDeleteSiteModal(site.id);
+    titleRow.append(delSiteB);
+    const curOv = overviewForSite(site.id);
+    if (curOv && typeof curOv.latencyMs === "number" && curOv.latencyMs > 0) {
+      const cls = curOv.reachable === false ? "down" : curOv.latencyMs < 500 ? "fast" : curOv.latencyMs < 1500 ? "slow" : "";
+      titleRow.append(el("span", "relay-latency " + cls, curOv.reachable === false ? "不可达" : `${curOv.latencyMs}ms`));
     }
+    if (site.autoCheckin) titleRow.append(el("span", "relay-badge imported", "自动签到"));
 
     const urlLine = el("div", "relay-url", site.baseUrl);
     const sub = el("div", "relay-sub");
@@ -1073,7 +1507,7 @@
 
       actions.append(loginBtn, confirmBtn);
 
-      const tokBtn = el("button", "text", st.showTokenInput ? "收起 Token" : "粘贴 Token");
+      const tokBtn = el("button", "text", st.showTokenInput ? "收起粘贴登录" : "粘贴 Token / cURL");
       tokBtn.onclick = () => {
         st.showTokenInput = !st.showTokenInput;
         render();
@@ -1084,35 +1518,42 @@
     wrap.append(head);
 
     if (!st.loggedIn && st.showTokenInput) {
-      const box = el("div", "relay-token-box");
-      const inp = el("input", "relay-input");
-      inp.type = "password";
-      inp.dataset.relayFocus = "token-input";
-      inp.placeholder = isOneAPI(site)
-        ? "粘贴系统访问令牌（Access Token）"
-        : "粘贴 access_token";
-      inp.value = st.tokenInput;
-      inp.oninput = (e) => {
+      const box = el("div", "relay-paste-box");
+      const ta = el("textarea", "relay-textarea");
+      ta.dataset.relayFocus = "token-input";
+      ta.placeholder = isOneAPI(site)
+        ? "支持粘贴：① 系统访问令牌（Access Token）  ② Cookie 字符串  ③ 浏览器 DevTools「复制为 cURL」命令（自动提取 Authorization / Cookie / User-ID）"
+        : "支持粘贴：① access_token  ② Cookie 字符串  ③ 浏览器 DevTools「复制为 cURL」命令";
+      ta.value = st.tokenInput;
+      ta.oninput = (e) => {
         st.tokenInput = e.target.value;
+        schedulePastePreview();
       };
-      inp.onkeydown = (e) => {
-        if (e.key === "Enter") void submitTokenLogin();
+      ta.onkeydown = (e) => {
+        if ((e.metaKey || e.ctrlKey) && e.key === "Enter") void submitTokenLogin();
       };
-      box.append(inp);
+      box.append(ta);
+
+      const foot = el("div", "relay-paste-foot");
+      const hint = el("span", st.pasteSummary ? "relay-paste-hint ok" : "relay-paste-hint", st.pasteSummary ? `已识别：${st.pasteSummary}` : "提示：Ctrl+Enter 可快速提交验证（仅保存在本机 0600 文件）");
+      hint.dataset.relayPasteHint = "1";
+      foot.append(hint);
+
       if (isOneAPI(site)) {
         const uidInp = el("input", "relay-input small");
         uidInp.dataset.relayFocus = "uid-input";
-        uidInp.placeholder = "User ID（数字）";
+        uidInp.placeholder = "User ID（可选）";
         uidInp.value = st.userIdInput;
         uidInp.oninput = (e) => {
           st.userIdInput = e.target.value;
         };
-        box.append(uidInp);
+        foot.append(uidInp);
       }
-      const subBtn = el("button", "text primary", st.loggingInToken ? "验证中…" : "确认登录");
+      const subBtn = el("button", "text primary", st.loggingInToken ? "验证中…" : "验证并登录");
       subBtn.disabled = st.loggingInToken;
       subBtn.onclick = () => void submitTokenLogin();
-      box.append(subBtn);
+      foot.append(subBtn);
+      box.append(foot);
       wrap.append(box);
     }
 
@@ -1128,11 +1569,62 @@
     // 3. API Keys Section
     if (st.keysLoaded) {
       const sec = el("div", "relay-section");
-      sec.append(el("div", "relay-section-title", `账号 API Key（${st.keys.length}）`));
+      const q = st.keySearch.trim().toLowerCase();
+      const filteredKeys = st.keys.filter((item) => {
+        if (st.keyStatusFilter !== "all" && (item.status || "").toLowerCase() !== st.keyStatusFilter) {
+          return false;
+        }
+        if (q) {
+          const hay = `${item.name || ""} ${item.key || ""} ${item.groupName || ""}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+      sec.append(
+        el(
+          "div",
+          "relay-section-title",
+          filteredKeys.length === st.keys.length
+            ? `账号 API Key（${st.keys.length}）`
+            : `账号 API Key（${filteredKeys.length} / ${st.keys.length}）`,
+        ),
+      );
+      if (st.keys.length > 0) {
+        const tb = el("div", "relay-key-toolbar");
+        const sInp = el("input", "relay-input relay-key-search");
+        sInp.type = "search";
+        sInp.dataset.relayFocus = "key-search";
+        sInp.placeholder = "搜索名称 / Key 前缀 / 分组…";
+        sInp.value = st.keySearch;
+        sInp.oninput = (e) => {
+          st.keySearch = e.target.value;
+          render();
+        };
+        const segs = el("div", "relay-filter-segs");
+        for (const [id, lbl] of [
+          ["all", "全部"],
+          ["active", "有效"],
+          ["disabled", "禁用"],
+          ["expired", "过期"],
+          ["exhausted", "耗尽"],
+        ]) {
+          const fb = el("button", "opt" + (st.keyStatusFilter === id ? " on" : ""), lbl);
+          fb.type = "button";
+          fb.onclick = () => {
+            st.keyStatusFilter = id;
+            render();
+          };
+          segs.append(fb);
+        }
+        tb.append(sInp, segs);
+        sec.append(tb);
+      }
       if (!st.keys.length) {
         sec.append(el("div", "relay-empty", "当前账号暂无 API Key。"));
+      } else if (!filteredKeys.length) {
+        sec.append(el("div", "relay-empty", "无符合筛选条件的 API Key。"));
       } else {
-        st.keys.forEach((item, idx) => {
+        filteredKeys.forEach((item, idx) => {
           const rowId = String(item.id ?? `${item.name}-${idx}`);
           const card = el("div", "relay-card");
           const info = el("div", "relay-item-info");
@@ -1179,12 +1671,28 @@
               top.append(editB);
             }
             if (item.groupName) top.append(el("span", "relay-badge", item.groupName));
-            if (item.status) top.append(el("span", "relay-badge", item.status));
+            if (item.status) {
+              const stCls = item.status === "active" ? "ok" : item.status === "disabled" || item.status === "expired" || item.status === "exhausted" ? "err" : "";
+              top.append(el("span", "relay-badge " + stCls, item.status));
+            }
             if (item.masked) top.append(el("span", "relay-badge warn", "已脱敏"));
             if (item.unlimitedQuota) {
               top.append(el("span", "relay-badge", "无限额度"));
             } else if (typeof item.remainQuota === "number") {
               top.append(el("span", "relay-badge", `余 $${item.remainQuota.toFixed(2)}`));
+            }
+            if (item.expiredTime && item.expiredTime > 0) {
+              top.append(el("span", "relay-badge", `至 ${new Date(item.expiredTime * 1000).toLocaleDateString()}`));
+            }
+            const tRes = st.keyTestResults[rowId];
+            if (tRes) {
+              top.append(
+                el(
+                  "span",
+                  tRes.ok ? "relay-badge ok" : "relay-badge err",
+                  tRes.ok ? `通 · ${tRes.latencyMs}ms` : `不通${tRes.status ? ` (${tRes.status})` : ""}`,
+                ),
+              );
             }
             const refs = item.providers || [];
             if (refs.length) {
@@ -1214,6 +1722,10 @@
           copyB.disabled = busyReveal;
           copyB.onclick = () => void copyKey(rowId, item);
 
+          const testB = el("button", "text", st.testingKeyId === rowId ? "测活中…" : "测活");
+          testB.disabled = busyReveal || !!st.testingKeyId;
+          testB.onclick = () => void testKeyRow(rowId, item);
+
           const addProvB = el("button", "text", "添加到供应商");
           addProvB.disabled = busyReveal;
           addProvB.onclick = () => void openImportModal(rowId, item, "provider");
@@ -1222,7 +1734,13 @@
           impB.disabled = busyReveal;
           impB.onclick = () => void openImportModal(rowId, item, "import");
 
-          btns.append(eyeB, copyB, addProvB, impB);
+          btns.append(eyeB, copyB, testB, addProvB, impB);
+
+          if (item.id !== undefined) {
+            const editFullB = el("button", "text", "编辑");
+            editFullB.onclick = () => openKeyEditModal(item);
+            btns.append(editFullB);
+          }
 
           if ((item.providers || []).length) {
             const viewP = el("button", "text", "查看供应商");
@@ -1338,6 +1856,21 @@
       wrap.append(buildSiteModal());
     }
 
+    // 7. Key Edit Modal
+    if (st.keyEditOpen) {
+      wrap.append(buildKeyEditModal(site));
+    }
+
+    // 8. Delete Site Confirm Modal
+    if (st.deleteModalOpen) {
+      wrap.append(buildDeleteSiteModal());
+    }
+
+    // 9. Export / Import Sites Modal
+    if (st.ioModalOpen) {
+      wrap.append(buildIOModal());
+    }
+
     root.append(wrap);
     restoreViewState(root, saved);
   }
@@ -1451,13 +1984,31 @@
         return { col, listEl, lbl };
       }
 
-      function makeRow(text, on, onClick) {
+      function makeRow(text, meta, on, onClick) {
         const btn = el("button", "relay-pick-row" + (on ? " on" : ""));
         btn.type = "button";
         btn.append(el("span", "relay-pick-text", text));
+        if (meta) btn.append(el("span", "relay-pick-meta", meta));
         if (on) btn.append(el("span", "relay-pick-check", "✓"));
         btn.onclick = onClick;
         return btn;
+      }
+
+      function formatGroupMeta(g) {
+        if (typeof g.ratio === "number" && g.ratio > 0) {
+          return `×${Number(g.ratio.toFixed(3))}`;
+        }
+        return "";
+      }
+
+      function formatModelMeta(m) {
+        if (m.quotaType === 1 && typeof m.modelPrice === "number") {
+          return `$${Number(m.modelPrice.toFixed(4))}/次`;
+        }
+        if (typeof m.modelRatio === "number" && m.modelRatio > 0) {
+          return `${Number(m.modelRatio.toFixed(3))}x`;
+        }
+        return "";
       }
 
       let modCol = null;
@@ -1474,8 +2025,9 @@
         }
         for (const m of filtered) {
           target.append(
-            makeRow(m.name, m.name === st.selectedModel, () => {
+            makeRow(m.name, formatModelMeta(m), m.name === st.selectedModel, () => {
               st.selectedModel = m.name;
+              st.modalTestResult = null;
               const nameInp = body.querySelector('[data-relay-focus="create-key-name"]');
               if (nameInp && !st.customKeyName) {
                 nameInp.placeholder = `默认：${site.name} ${st.selectedModel}`;
@@ -1508,10 +2060,11 @@
         }
         for (const g of filtered) {
           target.append(
-            makeRow(g.name, g.id === st.selectedGroupId, () => {
+            makeRow(g.name, formatGroupMeta(g), g.id === st.selectedGroupId, () => {
               st.selectedGroupId = g.id;
               st.selectedModel = g.models?.[0]?.name || "";
               st.modelQuery = "";
+              st.modalTestResult = null;
               fillGroups(st.groupQuery, target);
               if (modCol) {
                 const mInp = modCol.col.querySelector("input");
@@ -1562,10 +2115,38 @@
       body.append(agWrap);
     }
 
+    if (st.authMode === "cookie") {
+      body.append(
+        el(
+          "div",
+          "relay-note-box",
+          "当前站点为纯 Cookie 会话，导入时将把 Cookie 写入对应供应商的 Headers[\"Cookie\"] 以支持余额查询（权限大于单 Key，请确认仅限本机使用）。",
+        ),
+      );
+    }
+
+    if (st.modalTestResult) {
+      const tr = st.modalTestResult;
+      body.append(
+        el(
+          "div",
+          "relay-probe-bar " + (tr.ok ? "ok" : "err"),
+          tr.ok ? `测活通过 · ${tr.latencyMs}ms · ${tr.message}` : `测活失败：${tr.message}`,
+        ),
+      );
+    }
+
     if (st.modalError) body.append(el("div", "relay-dialog-error", st.modalError));
     dlg.append(body);
 
     const foot = el("div", "relay-dialog-foot");
+    if (st.modalMode !== "create" && st.importItem) {
+      const testBtn = el("button", "text", st.modalTesting ? "测活中…" : "测活当前模型");
+      testBtn.type = "button";
+      testBtn.disabled = st.modalTesting || st.submittingModal || st.loadingCatalog;
+      testBtn.onclick = () => void testModalKey();
+      foot.append(testBtn);
+    }
     const right = el("div", "relay-dialog-foot-right");
     const cancelB = el("button", "text", "取消");
     cancelB.type = "button";
@@ -1713,34 +2294,54 @@
       body.append(adv);
     }
 
+    const toggleRow = el("div", "relay-toggles-row");
+    const pinLbl = el("label", "relay-check-row");
+    const pinChk = document.createElement("input");
+    pinChk.type = "checkbox";
+    pinChk.checked = st.sitePinned;
+    pinChk.onchange = (e) => {
+      st.sitePinned = e.target.checked;
+    };
+    pinLbl.append(pinChk, el("span", "", "置顶此站点"));
+
+    const acLbl = el("label", "relay-check-row");
+    const acChk = document.createElement("input");
+    acChk.type = "checkbox";
+    acChk.checked = st.siteAutoCheckin;
+    acChk.onchange = (e) => {
+      st.siteAutoCheckin = e.target.checked;
+    };
+    acLbl.append(acChk, el("span", "", "打开时每日自动签到"));
+    toggleRow.append(pinLbl, acLbl);
+
+    if (isEdit && st.sites.length > 1) {
+      const idx = st.sites.findIndex((s) => s.id === st.editingSiteId);
+      const orderRow = el("div", "relay-order-row");
+      const upBtn = el("button", "text relay-inline-btn", "前移");
+      upBtn.type = "button";
+      upBtn.disabled = idx <= 0 || st.sites[idx].pinned !== st.sites[idx - 1].pinned;
+      upBtn.onclick = () => void moveSiteOrder(st.editingSiteId, -1);
+      const dnBtn = el("button", "text relay-inline-btn", "后移");
+      dnBtn.type = "button";
+      dnBtn.disabled = idx < 0 || idx >= st.sites.length - 1 || st.sites[idx].pinned !== st.sites[idx + 1].pinned;
+      dnBtn.onclick = () => void moveSiteOrder(st.editingSiteId, 1);
+      orderRow.append(upBtn, dnBtn);
+      toggleRow.append(orderRow);
+    }
+    body.append(toggleRow);
+
     if (st.siteModalError) body.append(el("div", "relay-dialog-error", st.siteModalError));
     dlg.append(body);
 
     const foot = el("div", "relay-dialog-foot");
     if (isEdit) {
-      if (st.confirmDeleteSite) {
-        const yDel = el("button", "text danger relay-danger-text", st.deletingSiteId === st.editingSiteId ? "删除中…" : "确认删除站点");
-        yDel.type = "button";
-        yDel.disabled = st.savingSite;
-        yDel.onclick = () => void deleteSiteById(st.editingSiteId);
-        const nDel = el("button", "text", "保留");
-        nDel.type = "button";
-        nDel.onclick = () => {
-          st.confirmDeleteSite = false;
-          render();
-        };
-        const delRow = el("div", "relay-row-actions");
-        delRow.append(yDel, nDel);
-        foot.append(delRow);
-      } else {
-        const dBtn = el("button", "text danger relay-danger-text", "删除站点");
-        dBtn.type = "button";
-        dBtn.onclick = () => {
-          st.confirmDeleteSite = true;
-          render();
-        };
-        foot.append(dBtn);
-      }
+      const dBtn = el("button", "text danger relay-danger-text", "删除站点…");
+      dBtn.type = "button";
+      dBtn.onclick = () => {
+        st.siteModalOpen = false;
+        openDeleteSiteModal(st.editingSiteId);
+      };
+      foot.append(dBtn);
     }
     const right = el("div", "relay-dialog-foot-right");
     const cancelB = el("button", "text", "取消");
@@ -1761,11 +2362,352 @@
     return overlay;
   }
 
+  function buildKeyEditModal(site) {
+    const item = st.keyEditItem;
+    const overlay = el("div", "relay-overlay");
+    overlay.onclick = (e) => {
+      if (e.target === overlay && !st.savingKeyEdit) {
+        st.keyEditOpen = false;
+        render();
+      }
+    };
+    const dlg = el("div", "relay-dialog narrow");
+    dlg.setAttribute("role", "dialog");
+    dlg.setAttribute("aria-modal", "true");
+
+    const head = el("div", "relay-dialog-head");
+    head.append(el("h2", "relay-dialog-title", `编辑 API Key（${item?.name || ""}）`));
+    const closeX = el("button", "relay-dialog-close", "×");
+    closeX.type = "button";
+    closeX.onclick = () => {
+      st.keyEditOpen = false;
+      render();
+    };
+    head.append(closeX);
+    dlg.append(head);
+
+    const body = el("div", "relay-dialog-body");
+    const nField = el("div", "relay-field");
+    nField.append(el("span", "relay-field-label", "名称"));
+    const nInp = el("input", "relay-input");
+    nInp.dataset.relayFocus = "key-edit-name";
+    nInp.value = st.keyEditName;
+    nInp.oninput = (e) => {
+      st.keyEditName = e.target.value;
+    };
+    nField.append(nInp);
+    body.append(nField);
+
+    const stField = el("div", "relay-field");
+    stField.append(el("span", "relay-field-label", "状态"));
+    const stSegs = el("div", "relay-io-tabs");
+    for (const [id, lbl] of [
+      ["active", "启用"],
+      ["disabled", "禁用"],
+    ]) {
+      const b = el("button", "opt" + (st.keyEditStatus === id ? " on" : ""), lbl);
+      b.type = "button";
+      b.onclick = () => {
+        st.keyEditStatus = id;
+        render();
+      };
+      stSegs.append(b);
+    }
+    stField.append(stSegs);
+    body.append(stField);
+
+    if (isOneAPI(site)) {
+      const grid = el("div", "relay-form-grid");
+      const qField = el("div", "relay-field");
+      qField.append(el("span", "relay-field-label", "额度限制（USD）"));
+      const unlimLbl = el("label", "relay-check-row");
+      const unlimChk = document.createElement("input");
+      unlimChk.type = "checkbox";
+      unlimChk.checked = st.keyEditUnlimited;
+      unlimChk.onchange = (e) => {
+        st.keyEditUnlimited = e.target.checked;
+        render();
+      };
+      unlimLbl.append(unlimChk, el("span", "", "无限额度"));
+      qField.append(unlimLbl);
+      if (!st.keyEditUnlimited) {
+        const qInp = el("input", "relay-input");
+        qInp.type = "number";
+        qInp.step = "0.01";
+        qInp.min = "0";
+        qInp.placeholder = "例如 10.00";
+        qInp.value = st.keyEditQuotaUSD;
+        qInp.oninput = (e) => {
+          st.keyEditQuotaUSD = e.target.value;
+        };
+        qField.append(qInp);
+      }
+
+      const eField = el("div", "relay-field");
+      eField.append(el("span", "relay-field-label", "过期时间"));
+      const nevLbl = el("label", "relay-check-row");
+      const nevChk = document.createElement("input");
+      nevChk.type = "checkbox";
+      nevChk.checked = st.keyEditNeverExpire;
+      nevChk.onchange = (e) => {
+        st.keyEditNeverExpire = e.target.checked;
+        render();
+      };
+      nevLbl.append(nevChk, el("span", "", "永不过期"));
+      eField.append(nevLbl);
+      if (!st.keyEditNeverExpire) {
+        const dInp = el("input", "relay-input");
+        dInp.type = "date";
+        dInp.value = st.keyEditExpireDate;
+        dInp.oninput = (e) => {
+          st.keyEditExpireDate = e.target.value;
+        };
+        eField.append(dInp);
+      }
+      grid.append(qField, eField);
+      body.append(grid);
+    }
+
+    if (st.keyEditError) body.append(el("div", "relay-dialog-error", st.keyEditError));
+    dlg.append(body);
+
+    const foot = el("div", "relay-dialog-foot");
+    const right = el("div", "relay-dialog-foot-right");
+    const cancelB = el("button", "text", "取消");
+    cancelB.type = "button";
+    cancelB.onclick = () => {
+      st.keyEditOpen = false;
+      render();
+    };
+    const saveB = el("button", "text primary", st.savingKeyEdit ? "保存中…" : "保存修改");
+    saveB.type = "button";
+    saveB.disabled = st.savingKeyEdit;
+    saveB.onclick = () => void submitKeyEdit();
+    right.append(cancelB, saveB);
+    foot.append(right);
+    dlg.append(foot);
+
+    overlay.append(dlg);
+    return overlay;
+  }
+
+  function buildDeleteSiteModal() {
+    const target = st.sites.find((s) => s.id === st.deleteModalSiteId);
+    const overlay = el("div", "relay-overlay");
+    overlay.onclick = (e) => {
+      if (e.target === overlay && !st.deletingSiteId) {
+        st.deleteModalOpen = false;
+        render();
+      }
+    };
+    const dlg = el("div", "relay-dialog narrow");
+    dlg.setAttribute("role", "dialog");
+    dlg.setAttribute("aria-modal", "true");
+
+    const head = el("div", "relay-dialog-head");
+    head.append(el("h2", "relay-dialog-title", `删除站点「${target?.name || ""}」`));
+    const closeX = el("button", "relay-dialog-close", "×");
+    closeX.type = "button";
+    closeX.onclick = () => {
+      st.deleteModalOpen = false;
+      render();
+    };
+    head.append(closeX);
+    dlg.append(head);
+
+    const body = el("div", "relay-dialog-body");
+    body.append(el("div", "relay-note-box", `将删除站点配置与本机登录凭据（${target?.baseUrl || ""}）。默认保留已导入的供应商与添加记录：`));
+
+    const rLbl = el("label", "relay-check-row");
+    const rChk = document.createElement("input");
+    rChk.type = "checkbox";
+    rChk.checked = st.deleteRemoveRecords;
+    rChk.onchange = (e) => {
+      st.deleteRemoveRecords = e.target.checked;
+    };
+    rLbl.append(rChk, el("span", "", "同时删除该站点的「添加记录」"));
+
+    const pLbl = el("label", "relay-check-row");
+    const pChk = document.createElement("input");
+    pChk.type = "checkbox";
+    pChk.checked = st.deleteRemoveProviders;
+    pChk.onchange = (e) => {
+      st.deleteRemoveProviders = e.target.checked;
+    };
+    pLbl.append(pChk, el("span", "", "同时从 Providers 移除该站点关联的供应商"));
+
+    body.append(rLbl, pLbl);
+    dlg.append(body);
+
+    const foot = el("div", "relay-dialog-foot");
+    const right = el("div", "relay-dialog-foot-right");
+    const cancelB = el("button", "text", "取消");
+    cancelB.type = "button";
+    cancelB.disabled = !!st.deletingSiteId;
+    cancelB.onclick = () => {
+      st.deleteModalOpen = false;
+      render();
+    };
+    const delB = el("button", "text danger relay-danger-text", st.deletingSiteId ? "删除中…" : "确认删除");
+    delB.type = "button";
+    delB.disabled = !!st.deletingSiteId;
+    delB.onclick = () =>
+      void deleteSiteById(st.deleteModalSiteId, {
+        removeRecords: st.deleteRemoveRecords,
+        removeProviders: st.deleteRemoveProviders,
+      });
+    right.append(cancelB, delB);
+    foot.append(right);
+    dlg.append(foot);
+
+    overlay.append(dlg);
+    return overlay;
+  }
+
+  function buildIOModal() {
+    const overlay = el("div", "relay-overlay");
+    overlay.onclick = (e) => {
+      if (e.target === overlay && !st.ioBusy) {
+        st.ioModalOpen = false;
+        render();
+      }
+    };
+    const dlg = el("div", "relay-dialog narrow");
+    dlg.setAttribute("role", "dialog");
+    dlg.setAttribute("aria-modal", "true");
+
+    const head = el("div", "relay-dialog-head");
+    head.append(el("h2", "relay-dialog-title", "导入 / 导出站点配置"));
+    const closeX = el("button", "relay-dialog-close", "×");
+    closeX.type = "button";
+    closeX.onclick = () => {
+      st.ioModalOpen = false;
+      render();
+    };
+    head.append(closeX);
+    dlg.append(head);
+
+    const body = el("div", "relay-dialog-body");
+    const tabs = el("div", "relay-io-tabs");
+    for (const [id, lbl] of [
+      ["export", "导出配置"],
+      ["import", "导入配置"],
+    ]) {
+      const b = el("button", "opt" + (st.ioTab === id ? " on" : ""), lbl);
+      b.type = "button";
+      b.onclick = () => {
+        st.ioTab = id;
+        st.ioError = "";
+        st.ioResult = "";
+        if (id === "export") void loadExportJSON();
+        else render();
+      };
+      tabs.append(b);
+    }
+    body.append(tabs);
+
+    body.append(el("div", "relay-note-box", "安全说明：导出的 JSON 仅包含站点地址、名称、类型、额度单位与开关，不包含任何 Token 或 Cookie 登录凭据。"));
+
+    if (st.ioTab === "export") {
+      const ta = el("textarea", "relay-textarea tall");
+      ta.readOnly = true;
+      ta.value = st.ioExportText || (st.ioBusy ? "正在生成…" : "");
+      body.append(ta);
+    } else {
+      const fileInp = document.createElement("input");
+      fileInp.type = "file";
+      fileInp.accept = ".json,application/json";
+      fileInp.onchange = async (e) => {
+        const f = e.target.files?.[0];
+        if (!f) return;
+        st.ioImportText = await f.text();
+        render();
+      };
+      body.append(fileInp);
+
+      const ta = el("textarea", "relay-textarea tall");
+      ta.dataset.relayFocus = "io-import-json";
+      ta.placeholder = '粘贴导出的 JSON（包含 "sites": [...]）';
+      ta.value = st.ioImportText;
+      ta.oninput = (e) => {
+        st.ioImportText = e.target.value;
+      };
+      body.append(ta);
+
+      const owLbl = el("label", "relay-check-row");
+      const owChk = document.createElement("input");
+      owChk.type = "checkbox";
+      owChk.checked = st.ioOverwrite;
+      owChk.onchange = (e) => {
+        st.ioOverwrite = e.target.checked;
+      };
+      owLbl.append(owChk, el("span", "", "覆盖已存在同址站点的元数据（名称、类型、开关等）"));
+      body.append(owLbl);
+    }
+
+    if (st.ioResult) body.append(el("div", "relay-probe-bar ok", st.ioResult));
+    if (st.ioError) body.append(el("div", "relay-dialog-error", st.ioError));
+    dlg.append(body);
+
+    const foot = el("div", "relay-dialog-foot");
+    const right = el("div", "relay-dialog-foot-right");
+    const closeB = el("button", "text", "关闭");
+    closeB.type = "button";
+    closeB.onclick = () => {
+      st.ioModalOpen = false;
+      render();
+    };
+    if (st.ioTab === "export") {
+      const cpB = el("button", "text", "复制 JSON");
+      cpB.type = "button";
+      cpB.disabled = !st.ioExportText;
+      cpB.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(st.ioExportText);
+          setToast("ok", "已复制站点配置 JSON");
+        } catch {
+          setToast("err", "复制失败，请手动全选复制");
+        }
+      };
+      const dlB = el("button", "text primary", "下载 .json");
+      dlB.type = "button";
+      dlB.disabled = !st.ioExportText;
+      dlB.onclick = () => {
+        const blob = new Blob([st.ioExportText], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "magpie-relay-sites.json";
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      };
+      right.append(closeB, cpB, dlB);
+    } else {
+      const impB = el("button", "text primary", st.ioBusy ? "导入中…" : "开始导入");
+      impB.type = "button";
+      impB.disabled = st.ioBusy || !st.ioImportText.trim();
+      impB.onclick = () => void submitSitesImport();
+      right.append(closeB, impB);
+    }
+    foot.append(right);
+    dlg.append(foot);
+
+    overlay.append(dlg);
+    return overlay;
+  }
+
   window.relaysOpen = async function relaysOpen() {
     await loadSites(true);
     await Promise.all([refreshProfile(false), refreshRecords()]);
     if (st.loggedIn && !st.keysLoaded && !st.loadingKeys) {
       await loadKeys();
+    }
+    if (st.sites.length) {
+      void refreshOverview(false);
+      if (!st.autoCheckedOnce && st.sites.some((s) => s.autoCheckin && s.loggedIn)) {
+        st.autoCheckedOnce = true;
+        void doCheckinAll(true);
+      }
     }
   };
 
@@ -1797,7 +2739,16 @@
 
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
-    if (st.siteModalOpen && !st.savingSite) {
+    if (st.deleteModalOpen && !st.deletingSiteId) {
+      st.deleteModalOpen = false;
+      render();
+    } else if (st.ioModalOpen && !st.ioBusy) {
+      st.ioModalOpen = false;
+      render();
+    } else if (st.keyEditOpen && !st.savingKeyEdit) {
+      st.keyEditOpen = false;
+      render();
+    } else if (st.siteModalOpen && !st.savingSite) {
       st.siteModalOpen = false;
       render();
     } else if (st.modalOpen && !st.submittingModal) {

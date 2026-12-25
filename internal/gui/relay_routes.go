@@ -101,7 +101,9 @@ func relayRoutes(mux *http.ServeMux, w Windows) {
 
 	mux.HandleFunc("POST /api/relays/sites/delete", func(rw http.ResponseWriter, r *http.Request) {
 		var in struct {
-			ID string `json:"id"`
+			ID              string `json:"id"`
+			RemoveRecords   bool   `json:"removeRecords"`
+			RemoveProviders bool   `json:"removeProviders"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			fail(rw, err)
@@ -112,11 +114,63 @@ func relayRoutes(mux *http.ServeMux, w Windows) {
 			closeRelayLoginWindowOnly(site.ID)
 			clearRelayWebData(w, site)
 		}
-		if err := deleteRelaySite(in.ID); err != nil {
+		delRecs, delProvs, err := deleteRelaySiteOpts(in.ID, in.RemoveRecords, in.RemoveProviders)
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, map[string]any{
+			"sites":            listRelaySites(),
+			"deletedRecords":   delRecs,
+			"deletedProviders": delProvs,
+		})
+	})
+
+	mux.HandleFunc("POST /api/relays/sites/reorder", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct {
+			IDs []string `json:"ids"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		if err := reorderRelaySites(in.IDs); err != nil {
 			fail(rw, err)
 			return
 		}
 		writeJSON(rw, map[string]any{"sites": listRelaySites()})
+	})
+
+	mux.HandleFunc("GET /api/relays/sites/export", func(rw http.ResponseWriter, r *http.Request) {
+		writeJSON(rw, exportRelaySites())
+	})
+
+	mux.HandleFunc("POST /api/relays/sites/import", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Bundle    RelaySiteExportBundle `json:"bundle"`
+			Overwrite bool                  `json:"overwrite"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, importRelaySites(in.Bundle, in.Overwrite))
+	})
+
+	mux.HandleFunc("POST /api/relays/overview", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct {
+			ProbeOffline bool `json:"probeOffline"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		writeJSON(rw, fetchRelayOverview(in.ProbeOffline))
+	})
+
+	mux.HandleFunc("POST /api/relays/checkin-all", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct {
+			OnlyAuto bool `json:"onlyAuto"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		writeJSON(rw, map[string]any{"results": checkinAllRelays(in.OnlyAuto)})
 	})
 
 	mux.HandleFunc("GET /api/relays/profile", func(rw http.ResponseWriter, r *http.Request) {
@@ -168,9 +222,9 @@ func relayRoutes(mux *http.ServeMux, w Windows) {
 			fail(rw, err)
 			return
 		}
-		tok := strings.TrimSpace(in.Token)
-		if tok == "" {
-			fail(rw, errors.New("Token 不能为空"))
+		parsed, err := parseRelayPasteInput(in.Token, site.AuthHeader, in.UserID)
+		if err != nil {
+			fail(rw, err)
 			return
 		}
 		adapter, err := relayAdapterFor(site.Kind)
@@ -179,8 +233,9 @@ func relayRoutes(mux *http.ServeMux, w Windows) {
 			return
 		}
 		auth := RelayAuth{
-			Token:  tok,
-			UserID: strings.TrimSpace(in.UserID),
+			Token:   parsed.Token,
+			Cookies: parsed.Cookies,
+			UserID:  parsed.UserID,
 		}
 		prof, err := adapter.FetchProfile(site, auth)
 		if err != nil {
@@ -194,7 +249,67 @@ func relayRoutes(mux *http.ServeMux, w Windows) {
 			fail(rw, err)
 			return
 		}
-		writeJSON(rw, map[string]any{"loggedIn": true, "authMode": auth.mode(), "profile": prof})
+		writeJSON(rw, map[string]any{
+			"loggedIn": true,
+			"authMode": auth.mode(),
+			"summary":  parsed.Summary,
+			"profile":  prof,
+		})
+	})
+
+	mux.HandleFunc("POST /api/relays/login/paste", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct {
+			SiteID  string `json:"siteId"`
+			Raw     string `json:"raw"`
+			UserID  string `json:"userId"`
+			Preview bool   `json:"preview"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		site, err := getRelaySite(in.SiteID)
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		parsed, err := parseRelayPasteInput(in.Raw, site.AuthHeader, in.UserID)
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		if in.Preview {
+			writeJSON(rw, parsed)
+			return
+		}
+		adapter, err := relayAdapterFor(site.Kind)
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		auth := RelayAuth{
+			Token:   parsed.Token,
+			Cookies: parsed.Cookies,
+			UserID:  parsed.UserID,
+		}
+		prof, err := adapter.FetchProfile(site, auth)
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		if prof.UserID != "" && auth.UserID == "" {
+			auth.UserID = prof.UserID
+		}
+		if err := saveRelayAuth(site.ID, auth); err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, map[string]any{
+			"loggedIn": true,
+			"authMode": auth.mode(),
+			"summary":  parsed.Summary,
+			"profile":  prof,
+		})
 	})
 
 	mux.HandleFunc("POST /api/relays/login/open", func(rw http.ResponseWriter, r *http.Request) {
@@ -396,6 +511,53 @@ func relayRoutes(mux *http.ServeMux, w Windows) {
 			return
 		}
 		writeJSON(rw, map[string]any{"ok": true})
+	})
+
+	mux.HandleFunc("POST /api/relays/keys/update", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct {
+			SiteID         string   `json:"siteId"`
+			ID             uint64   `json:"id"`
+			Name           *string  `json:"name"`
+			Status         *string  `json:"status"`
+			UnlimitedQuota *bool    `json:"unlimitedQuota"`
+			RemainQuotaUSD *float64 `json:"remainQuota"`
+			ExpiredTime    *int64   `json:"expiredTime"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		site, auth, adapter, ok := requireRelaySiteAndAuth(rw, in.SiteID)
+		if !ok {
+			return
+		}
+		if err := adapter.UpdateKey(site, auth, RelayUpdateKeyReq{
+			ID:             in.ID,
+			Name:           in.Name,
+			Status:         in.Status,
+			UnlimitedQuota: in.UnlimitedQuota,
+			RemainQuotaUSD: in.RemainQuotaUSD,
+			ExpiredTime:    in.ExpiredTime,
+		}); err != nil {
+			failRelay(rw, err)
+			return
+		}
+		writeJSON(rw, map[string]any{"ok": true})
+	})
+
+	mux.HandleFunc("POST /api/relays/keys/test", func(rw http.ResponseWriter, r *http.Request) {
+		var in RelayKeyTestReq
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		site, err := getRelaySite(in.SiteID)
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		auth := getRelayAuth(site.ID)
+		writeJSON(rw, testRelayKey(site, auth, in))
 	})
 
 	mux.HandleFunc("POST /api/relays/keys/delete", func(rw http.ResponseWriter, r *http.Request) {

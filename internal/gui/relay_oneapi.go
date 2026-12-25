@@ -301,13 +301,25 @@ func (a oneAPIAdapter) ListKeys(site RelaySite, auth RelayAuth) ([]RelayAPIKey, 
 	seenIDs := make(map[uint64]bool)
 	out := make([]RelayAPIKey, 0)
 
-	for page := 0; page < 5; page++ {
+	fetchPage := func(page int) ([]map[string]any, int, error) {
 		urlStr := fmt.Sprintf("%s/api/token/?p=%d&size=%d", site.BaseURL, page, pageSize)
 		data, err := a.doJSON(http.MethodGet, urlStr, site, auth, nil, "无法读取 API Key，请重试")
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		items, total := parseOneAPITokenItems(data)
+		return items, total, nil
+	}
+
+	for page := 0; page < 10; page++ {
+		items, total, err := fetchPage(page)
+		if err != nil {
+			return nil, err
+		}
+		// Some older One API forks are 1-indexed (p=0 returns empty while total > 0).
+		if page == 0 && len(items) == 0 && total > 0 {
+			continue
+		}
 		if len(items) == 0 {
 			break
 		}
@@ -356,6 +368,7 @@ func (a oneAPIAdapter) ListKeys(site RelaySite, auth RelayAuth) ([]RelayAPIKey, 
 			out = append(out, k)
 			added++
 		}
+		// If a 1-indexed fork returned identical items on p=1 after p=0, added == 0 breaks cleanly.
 		if added == 0 || (total > 0 && len(out) >= total) || len(items) < pageSize {
 			break
 		}
@@ -458,6 +471,9 @@ func (a oneAPIAdapter) CreateKey(site RelaySite, auth RelayAuth, req RelayCreate
 		}
 	}
 	for _, k := range after {
+		if k.ID != nil && beforeIDs[*k.ID] {
+			continue
+		}
 		if k.Name == name {
 			if !k.Masked && k.Key != "" {
 				return k.Key, nil
@@ -471,12 +487,16 @@ func (a oneAPIAdapter) CreateKey(site RelaySite, auth RelayAuth, req RelayCreate
 }
 
 func (a oneAPIAdapter) RenameKey(site RelaySite, auth RelayAuth, id uint64, name string) error {
-	name = strings.TrimSpace(name)
-	if name == "" {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
 		return errors.New("API Key 名称不能为空")
 	}
+	return a.UpdateKey(site, auth, RelayUpdateKeyReq{ID: id, Name: &trimmed})
+}
+
+func (a oneAPIAdapter) UpdateKey(site RelaySite, auth RelayAuth, req RelayUpdateKeyReq) error {
 	// Fetch current token object first so PUT /api/token/ never zeroes quota, expiry, or model limits.
-	data, err := a.doJSON(http.MethodGet, fmt.Sprintf("%s/api/token/%d", site.BaseURL, id), site, auth, nil, "读取原 API Key 信息失败")
+	data, err := a.doJSON(http.MethodGet, fmt.Sprintf("%s/api/token/%d", site.BaseURL, req.ID), site, auth, nil, "读取原 API Key 信息失败")
 	if err != nil {
 		return err
 	}
@@ -484,9 +504,47 @@ func (a oneAPIAdapter) RenameKey(site RelaySite, auth RelayAuth, id uint64, name
 	if err := json.Unmarshal(data, &obj); err != nil {
 		return errors.New("解析原 API Key 信息失败")
 	}
-	obj["id"] = id
-	obj["name"] = name
-	_, err = a.doJSON(http.MethodPut, site.BaseURL+"/api/token/", site, auth, obj, "无法修改 API Key 名称，请重试")
+	obj["id"] = req.ID
+	if req.Name != nil {
+		name := strings.TrimSpace(*req.Name)
+		if name == "" {
+			return errors.New("API Key 名称不能为空")
+		}
+		obj["name"] = name
+	}
+	if req.Status != nil {
+		switch strings.ToLower(strings.TrimSpace(*req.Status)) {
+		case "active", "enabled", "1":
+			obj["status"] = 1
+		case "disabled", "2":
+			obj["status"] = 2
+		default:
+			return errors.New("无效的 API Key 状态")
+		}
+	}
+	if req.UnlimitedQuota != nil {
+		obj["unlimited_quota"] = *req.UnlimitedQuota
+		if *req.UnlimitedQuota && req.RemainQuotaUSD == nil {
+			obj["remain_quota"] = 0
+		}
+	}
+	if req.RemainQuotaUSD != nil {
+		if *req.RemainQuotaUSD < 0 {
+			return errors.New("额度不能为负数")
+		}
+		unit := site.QuotaPerUnit
+		if unit <= 0 {
+			unit = defaultRelayQuotaUnit
+		}
+		obj["remain_quota"] = int64(math.Round(*req.RemainQuotaUSD * float64(unit)))
+		if req.UnlimitedQuota == nil {
+			obj["unlimited_quota"] = false
+		}
+	}
+	if req.ExpiredTime != nil {
+		obj["expired_time"] = *req.ExpiredTime
+	}
+	_, err = a.doJSON(http.MethodPut, site.BaseURL+"/api/token/", site, auth, obj, "无法更新 API Key，请重试")
 	return err
 }
 
@@ -527,23 +585,81 @@ func (a oneAPIAdapter) FetchCatalog(site RelaySite, auth RelayAuth) ([]RelayCata
 	return nil, errors.New("无法读取该站点的模型目录，请重试")
 }
 
-func (a oneAPIAdapter) fetchNewAPICatalog(site RelaySite, auth RelayAuth) []RelayCatalogGroup {
-	data, err := a.doJSON(http.MethodGet, site.BaseURL+"/api/pricing", site, auth, nil, "读取定价失败")
+func (a oneAPIAdapter) fetchUserGroups(site RelaySite, auth RelayAuth) (map[string]struct {
+	ratio *float64
+	desc  string
+}, bool) {
+	data, err := a.doJSON(http.MethodGet, site.BaseURL+"/api/user/self/groups", site, auth, nil, "读取可用分组失败")
 	if err != nil || len(bytes.TrimSpace(data)) == 0 {
+		return nil, false
+	}
+	var raw map[string]struct {
+		Desc  string   `json:"desc"`
+		Ratio *float64 `json:"ratio"`
+	}
+	if json.Unmarshal(data, &raw) != nil || len(raw) == 0 {
+		return nil, false
+	}
+	out := make(map[string]struct {
+		ratio *float64
+		desc  string
+	}, len(raw))
+	for k, v := range raw {
+		gk := strings.TrimSpace(k)
+		if gk == "" {
+			continue
+		}
+		out[gk] = struct {
+			ratio *float64
+			desc  string
+		}{ratio: v.Ratio, desc: strings.TrimSpace(v.Desc)}
+	}
+	if len(out) == 0 {
+		return nil, false
+	}
+	return out, true
+}
+
+func (a oneAPIAdapter) fetchNewAPICatalog(site RelaySite, auth RelayAuth) []RelayCatalogGroup {
+	req, err := http.NewRequest(http.MethodGet, site.BaseURL+"/api/pricing", nil)
+	if err != nil {
 		return nil
 	}
-	var models []struct {
-		ModelName              string   `json:"model_name"`
-		EnableGroups           []string `json:"enable_groups"`
-		SupportedEndpointTypes []string `json:"supported_endpoint_types"`
-	}
-	if json.Unmarshal(data, &models) != nil || len(models) == 0 {
+	req.Header.Set("Accept", "application/json")
+	applyRelayAuthHeaders(req, auth, a.headerName(site), a.effectiveUserID(site, auth))
+	resp, err := relayHTTPClient.Do(req)
+	if err != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if resp != nil {
+			resp.Body.Close()
+		}
 		return nil
 	}
+	rawBody, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	resp.Body.Close()
+	if err != nil || len(bytes.TrimSpace(rawBody)) == 0 {
+		return nil
+	}
+	var env struct {
+		Success    *bool              `json:"success"`
+		GroupRatio map[string]float64 `json:"group_ratio"`
+		Data       []struct {
+			ModelName              string   `json:"model_name"`
+			EnableGroups           []string `json:"enable_groups"`
+			SupportedEndpointTypes []string `json:"supported_endpoint_types"`
+			QuotaType              *int     `json:"quota_type"`
+			ModelRatio             *float64 `json:"model_ratio"`
+			CompletionRatio        *float64 `json:"completion_ratio"`
+			ModelPrice             *float64 `json:"model_price"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(rawBody, &env) != nil || (env.Success != nil && !*env.Success) || len(env.Data) == 0 {
+		return nil
+	}
+	allowedGroups, hasAllowed := a.fetchUserGroups(site, auth)
 
 	groupOrder := make([]string, 0)
 	groupModels := make(map[string]map[string]RelayCatalogModel)
-	for _, m := range models {
+	for _, m := range env.Data {
 		name := strings.TrimSpace(m.ModelName)
 		if name == "" {
 			continue
@@ -561,16 +677,70 @@ func (a oneAPIAdapter) fetchNewAPICatalog(site RelaySite, auth RelayAuth) []Rela
 		if len(grps) == 0 {
 			grps = []string{"default"}
 		}
+		cm := RelayCatalogModel{
+			Name:            name,
+			Platform:        pf,
+			QuotaType:       m.QuotaType,
+			ModelRatio:      m.ModelRatio,
+			CompletionRatio: m.CompletionRatio,
+			ModelPrice:      m.ModelPrice,
+		}
 		for _, g := range grps {
 			g = strings.TrimSpace(g)
 			if g == "" {
 				continue
 			}
+			if hasAllowed {
+				if _, ok := allowedGroups[g]; !ok {
+					continue
+				}
+			}
 			if _, exists := groupModels[g]; !exists {
 				groupModels[g] = make(map[string]RelayCatalogModel)
 				groupOrder = append(groupOrder, g)
 			}
-			groupModels[g][name] = RelayCatalogModel{Name: name, Platform: pf}
+			groupModels[g][name] = cm
+		}
+	}
+	// If the account's allowed list filtered everything out unexpectedly, don't return empty.
+	if len(groupOrder) == 0 && hasAllowed {
+		for _, m := range env.Data {
+			name := strings.TrimSpace(m.ModelName)
+			if name == "" {
+				continue
+			}
+			pf := inferModelPlatform(name)
+			for _, ep := range m.SupportedEndpointTypes {
+				switch strings.ToLower(ep) {
+				case "anthropic":
+					pf = "anthropic"
+				case "gemini":
+					pf = "gemini"
+				}
+			}
+			grps := m.EnableGroups
+			if len(grps) == 0 {
+				grps = []string{"default"}
+			}
+			cm := RelayCatalogModel{
+				Name:            name,
+				Platform:        pf,
+				QuotaType:       m.QuotaType,
+				ModelRatio:      m.ModelRatio,
+				CompletionRatio: m.CompletionRatio,
+				ModelPrice:      m.ModelPrice,
+			}
+			for _, g := range grps {
+				g = strings.TrimSpace(g)
+				if g == "" {
+					continue
+				}
+				if _, exists := groupModels[g]; !exists {
+					groupModels[g] = make(map[string]RelayCatalogModel)
+					groupOrder = append(groupOrder, g)
+				}
+				groupModels[g][name] = cm
+			}
 		}
 	}
 	sort.Strings(groupOrder)
@@ -578,6 +748,20 @@ func (a oneAPIAdapter) fetchNewAPICatalog(site RelaySite, auth RelayAuth) []Rela
 	out := make([]RelayCatalogGroup, 0)
 	var nextID uint64 = 1
 	for _, gName := range groupOrder {
+		var ratioPtr *float64
+		var desc string
+		if hasAllowed {
+			if info, ok := allowedGroups[gName]; ok {
+				ratioPtr = info.ratio
+				desc = info.desc
+			}
+		}
+		if ratioPtr == nil && env.GroupRatio != nil {
+			if r, ok := env.GroupRatio[gName]; ok {
+				rv := r
+				ratioPtr = &rv
+			}
+		}
 		byPF := make(map[string][]RelayCatalogModel)
 		for _, m := range groupModels[gName] {
 			byPF[m.Platform] = append(byPF[m.Platform], m)
@@ -595,11 +779,13 @@ func (a oneAPIAdapter) fetchNewAPICatalog(site RelaySite, auth RelayAuth) []Rela
 				displayName = gName + " (" + pf + ")"
 			}
 			out = append(out, RelayCatalogGroup{
-				ID:       nextID,
-				Key:      gName,
-				Name:     displayName,
-				Platform: pf,
-				Models:   ms,
+				ID:          nextID,
+				Key:         gName,
+				Name:        displayName,
+				Platform:    pf,
+				Ratio:       ratioPtr,
+				Description: desc,
+				Models:      ms,
 			})
 			nextID++
 		}
@@ -618,14 +804,64 @@ func (a oneAPIAdapter) fetchOneHubCatalog(site RelaySite, auth RelayAuth) []Rela
 	if json.Unmarshal(data, &m) != nil || len(m) == 0 {
 		return nil
 	}
-	names := make([]string, 0, len(m))
-	for name := range m {
-		if t := strings.TrimSpace(name); t != "" {
-			names = append(names, t)
+	groupOrder := make([]string, 0)
+	groupModels := make(map[string]map[string]RelayCatalogModel)
+	for rawName, meta := range m {
+		name := strings.TrimSpace(rawName)
+		if name == "" {
+			continue
+		}
+		pf := inferModelPlatform(name)
+		grps := meta.Groups
+		if len(grps) == 0 {
+			grps = []string{"default"}
+		}
+		for _, g := range grps {
+			g = strings.TrimSpace(g)
+			if g == "" {
+				continue
+			}
+			if _, ok := groupModels[g]; !ok {
+				groupModels[g] = make(map[string]RelayCatalogModel)
+				groupOrder = append(groupOrder, g)
+			}
+			groupModels[g][name] = RelayCatalogModel{Name: name, Platform: pf}
 		}
 	}
-	sort.Strings(names)
-	return bucketModelsByPlatform("default", "默认分组", names)
+	sort.Strings(groupOrder)
+	out := make([]RelayCatalogGroup, 0)
+	var nextID uint64 = 1
+	for _, gName := range groupOrder {
+		byPF := make(map[string][]RelayCatalogModel)
+		for _, cm := range groupModels[gName] {
+			byPF[cm.Platform] = append(byPF[cm.Platform], cm)
+		}
+		pfs := make([]string, 0, len(byPF))
+		for pf := range byPF {
+			pfs = append(pfs, pf)
+		}
+		sort.Strings(pfs)
+		for _, pf := range pfs {
+			ms := byPF[pf]
+			sort.Slice(ms, func(i, j int) bool { return ms[i].Name < ms[j].Name })
+			displayName := gName
+			if gName == "default" {
+				displayName = "默认分组"
+			}
+			if len(pfs) > 1 {
+				displayName += " (" + pf + ")"
+			}
+			out = append(out, RelayCatalogGroup{
+				ID:       nextID,
+				Key:      gName,
+				Name:     displayName,
+				Platform: pf,
+				Models:   ms,
+			})
+			nextID++
+		}
+	}
+	return out
 }
 
 func bucketModelsByPlatform(groupKey, groupLabel string, modelNames []string) []RelayCatalogGroup {
@@ -678,9 +914,19 @@ func (a oneAPIAdapter) ProviderConfig(site RelaySite, auth RelayAuth, key, name,
 		p.BalanceURL = site.BaseURL + "/api/user/self"
 		p.BalancePath = "$data.quota / " + strconv.FormatInt(unit, 10)
 		p.BalanceToken = tok
+	} else if ck := strings.TrimSpace(auth.Cookies); ck != "" {
+		p.BalanceURL = site.BaseURL + "/api/user/self"
+		p.BalancePath = "$data.quota / " + strconv.FormatInt(unit, 10)
+		if p.Headers == nil {
+			p.Headers = make(map[string]string)
+		}
+		p.Headers["Cookie"] = ck
 	}
 	if uid := a.effectiveUserID(site, auth); uid != "" {
-		p.Headers = map[string]string{a.headerName(site): uid}
+		if p.Headers == nil {
+			p.Headers = make(map[string]string)
+		}
+		p.Headers[a.headerName(site)] = uid
 	}
 	return p
 }

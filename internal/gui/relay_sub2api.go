@@ -271,17 +271,42 @@ func (sub2APIAdapter) CreateKey(site RelaySite, auth RelayAuth, req RelayCreateK
 }
 
 func (sub2APIAdapter) RenameKey(site RelaySite, auth RelayAuth, id uint64, name string) error {
-	name = strings.TrimSpace(name)
-	if name == "" {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
 		return errors.New("API Key 名称不能为空")
+	}
+	return (sub2APIAdapter{}).UpdateKey(site, auth, RelayUpdateKeyReq{ID: id, Name: &trimmed})
+}
+
+func (sub2APIAdapter) UpdateKey(site RelaySite, auth RelayAuth, req RelayUpdateKeyReq) error {
+	if req.UnlimitedQuota != nil || req.RemainQuotaUSD != nil || req.ExpiredTime != nil {
+		return errors.New("Sub2API 面板暂不支持修改 Key 额度或过期时间")
+	}
+	payload := map[string]any{}
+	if req.Name != nil {
+		name := strings.TrimSpace(*req.Name)
+		if name == "" {
+			return errors.New("API Key 名称不能为空")
+		}
+		payload["name"] = name
+	}
+	if req.Status != nil {
+		s := strings.ToLower(strings.TrimSpace(*req.Status))
+		if s != "active" && s != "disabled" {
+			return errors.New("无效的 API Key 状态")
+		}
+		payload["status"] = s
+	}
+	if len(payload) == 0 {
+		return errors.New("未指定要修改的字段")
 	}
 	_, err := sub2APIDoJSON(
 		http.MethodPut,
-		fmt.Sprintf("%s/api/v1/keys/%d", site.BaseURL, id),
+		fmt.Sprintf("%s/api/v1/keys/%d", site.BaseURL, req.ID),
 		auth,
-		map[string]any{"name": name},
+		payload,
 		nil,
-		"无法修改 API Key 名称，请重试",
+		"无法更新 API Key，请重试",
 	)
 	return err
 }
@@ -313,6 +338,9 @@ func (sub2APIAdapter) ProviderConfig(site RelaySite, auth RelayAuth, key, name, 
 	if tok := strings.TrimSpace(auth.Token); tok != "" {
 		p.BalanceURL = site.BaseURL + "/api/v1/user/profile"
 		p.BalanceToken = tok
+	} else if ck := strings.TrimSpace(auth.Cookies); ck != "" {
+		p.BalanceURL = site.BaseURL + "/api/v1/user/profile"
+		p.Headers = map[string]string{"Cookie": ck}
 	}
 	return p
 }

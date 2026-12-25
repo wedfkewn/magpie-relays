@@ -625,3 +625,293 @@
 .relay-toast-close:hover {
   opacity: 1;
 }
+
+/* Overview Summary Strip */
+.relay-overview {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+}
+
+.relay-overview-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 14px;
+  min-width: 0;
+}
+
+.relay-stat {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.relay-stat strong {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+}
+
+.relay-stat strong.ok {
+  color: var(--green);
+}
+
+.relay-overview-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.relay-pin {
+  font-size: 11px;
+  opacity: 0.85;
+}
+
+.relay-latency {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  padding: 0 5px;
+  border-radius: 999px;
+  line-height: 1.5;
+  background: var(--pill);
+  color: var(--muted);
+}
+
+.relay-latency.fast {
+  color: var(--green);
+}
+
+.relay-latency.slow {
+  color: var(--amber);
+}
+
+.relay-latency.down {
+  color: var(--red);
+  background: var(--red-soft);
+}
+
+/* Smart Paste Login Box */
+.relay-paste-box {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.relay-textarea {
+  width: 100%;
+  min-height: 76px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--card-2);
+  color: var(--fg);
+  font-size: 12.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  line-height: 1.45;
+  resize: vertical;
+  box-sizing: border-box;
+  transition: border-color 0.12s, box-shadow 0.12s, background 0.12s;
+}
+
+.relay-textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: var(--card);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.relay-textarea.tall {
+  min-height: 180px;
+}
+
+.relay-paste-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.relay-paste-hint {
+  font-size: 12px;
+  color: var(--muted);
+  flex: 1;
+  min-width: 180px;
+}
+
+.relay-paste-hint.ok {
+  color: var(--green);
+}
+
+/* Key List Toolbar */
+.relay-key-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.relay-key-search {
+  flex: 1;
+  min-width: 180px;
+  max-width: 280px;
+  height: 30px !important;
+  font-size: 12.5px !important;
+}
+
+.relay-filter-segs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--seg-track);
+  border: 1px solid var(--line-2);
+}
+
+.relay-filter-segs .opt {
+  height: 24px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ctl-fg);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.relay-filter-segs .opt.on {
+  background: var(--seg-thumb);
+  color: var(--mark, var(--fg));
+  font-weight: 600;
+  box-shadow: var(--seg-edge);
+}
+
+.relay-badge.err {
+  color: var(--red);
+  background: var(--red-soft);
+  border-color: color-mix(in srgb, var(--red) 40%, var(--line));
+}
+
+/* Form Switches & Checkboxes */
+.relay-check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--fg-2);
+  cursor: pointer;
+  user-select: none;
+}
+
+.relay-check-row input[type="checkbox"] {
+  accent-color: var(--accent);
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  cursor: pointer;
+}
+
+.relay-toggles-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 18px;
+  padding-top: 2px;
+}
+
+.relay-pick-meta {
+  font-size: 11px;
+  color: var(--muted);
+  margin-left: auto;
+  padding-left: 8px;
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.relay-pick-row.on .relay-pick-meta {
+  color: inherit;
+  opacity: 0.85;
+}
+
+.relay-probe-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--card-2);
+  border: 1px solid var(--line-2);
+}
+
+.relay-probe-bar.ok {
+  color: var(--green);
+  border-color: color-mix(in srgb, var(--green) 45%, var(--line));
+}
+
+.relay-probe-bar.err {
+  color: var(--red);
+  background: var(--red-soft);
+  border-color: color-mix(in srgb, var(--red) 45%, var(--line));
+}
+
+.relay-note-box {
+  font-size: 12px;
+  color: var(--muted);
+  background: var(--card-2);
+  border: 1px solid var(--line-2);
+  border-radius: 8px;
+  padding: 8px 10px;
+  line-height: 1.5;
+}
+
+.relay-io-tabs {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--seg-track);
+  border: 1px solid var(--line-2);
+  align-self: flex-start;
+}
+
+.relay-io-tabs .opt {
+  height: 28px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 6.5px;
+  background: transparent;
+  color: var(--ctl-fg);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.relay-io-tabs .opt.on {
+  background: var(--seg-thumb);
+  color: var(--mark, var(--fg));
+  font-weight: 600;
+  box-shadow: var(--seg-edge);
+}
+
+.relay-order-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}

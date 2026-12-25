@@ -182,6 +182,15 @@ func listRelaySites() []RelaySite {
 		}
 		out = append(out, s)
 	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Pinned != out[j].Pinned {
+			return out[i].Pinned
+		}
+		if out[i].SortOrder != out[j].SortOrder {
+			return out[i].SortOrder < out[j].SortOrder
+		}
+		return out[i].CreatedAt < out[j].CreatedAt
+	})
 	return out
 }
 
@@ -211,8 +220,10 @@ func getRelayAuth(siteID string) RelayAuth {
 }
 
 func saveRelayAuth(siteID string, auth RelayAuth) error {
+	var syncedSite RelaySite
+	hasSite := false
+
 	relayStoreMu.Lock()
-	defer relayStoreMu.Unlock()
 	m := loadRelayAuthMapLocked()
 	auth.Token = strings.TrimSpace(auth.Token)
 	auth.Cookies = strings.TrimSpace(auth.Cookies)
@@ -223,20 +234,73 @@ func saveRelayAuth(siteID string, auth RelayAuth) error {
 		m[siteID] = auth
 	}
 	if err := saveRelayAuthMapLocked(m); err != nil {
+		relayStoreMu.Unlock()
 		return err
 	}
-	// Keep site.AuthUserID mirrored for display when userId was captured via login.
-	if auth.UserID != "" {
-		sites := loadRelaySitesLocked()
-		for i := range sites {
-			if sites[i].ID == siteID && sites[i].AuthUserID != auth.UserID {
+	sites := loadRelaySitesLocked()
+	for i := range sites {
+		if sites[i].ID == siteID {
+			if auth.UserID != "" && sites[i].AuthUserID != auth.UserID {
 				sites[i].AuthUserID = auth.UserID
 				_ = saveRelaySitesLocked(sites)
-				break
 			}
+			syncedSite = sites[i]
+			fillSiteDefaults(&syncedSite)
+			hasSite = true
+			break
 		}
 	}
+	relayStoreMu.Unlock()
+
+	if hasSite && auth.hasCred() {
+		syncSiteProvidersAuth(syncedSite, auth)
+	}
 	return nil
+}
+
+func syncSiteProvidersAuth(site RelaySite, auth RelayAuth) {
+	if !auth.hasCred() || site.BaseURL == "" {
+		return
+	}
+	adapter, err := relayAdapterFor(site.Kind)
+	if err != nil {
+		return
+	}
+	want := adapter.ProviderConfig(site, auth, "sk-placeholder", site.Name, "", "openai", "placeholder")
+	for _, existing := range provider.All() {
+		if !isProviderFromSite(existing, site.BaseURL) {
+			continue
+		}
+		changed := false
+		if want.BalanceURL != "" && (existing.BalanceURL == "" || existing.BalanceURL == want.BalanceURL) {
+			if existing.BalanceURL != want.BalanceURL {
+				existing.BalanceURL = want.BalanceURL
+				changed = true
+			}
+			if want.BalancePath != "" && existing.BalancePath != want.BalancePath {
+				existing.BalancePath = want.BalancePath
+				changed = true
+			}
+			if existing.BalanceToken != want.BalanceToken {
+				existing.BalanceToken = want.BalanceToken
+				changed = true
+			}
+		}
+		if len(want.Headers) > 0 {
+			if existing.Headers == nil {
+				existing.Headers = make(map[string]string, len(want.Headers))
+			}
+			for hk, hv := range want.Headers {
+				if existing.Headers[hk] != hv {
+					existing.Headers[hk] = hv
+					changed = true
+				}
+			}
+		}
+		if changed {
+			_ = provider.Save(existing)
+		}
+	}
 }
 
 func clearRelayAuth(siteID string) error {
@@ -247,11 +311,24 @@ func clearRelayAuth(siteID string) error {
 	return saveRelayAuthMapLocked(m)
 }
 
+func relayOriginOf(rawURL string) string {
+	s := strings.TrimSpace(rawURL)
+	if s == "" {
+		return ""
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	return relayOriginFromURL(u)
+}
+
 func saveRelaySite(in RelaySite) (RelaySite, error) {
 	base, err := normalizeRelayBaseURL(in.BaseURL)
 	if err != nil {
 		return RelaySite{}, err
 	}
+	baseOrigin := relayOriginOf(base)
 	kind := normalizeRelayKind(string(in.Kind))
 	if kind == RelayKindUnknown {
 		return RelaySite{}, errors.New("请选择面板类型")
@@ -269,11 +346,24 @@ func saveRelaySite(in RelaySite) (RelaySite, error) {
 	defer relayStoreMu.Unlock()
 	sites := loadRelaySitesLocked()
 
+	for _, existing := range sites {
+		if existing.ID != in.ID && relayOriginOf(existing.BaseURL) == baseOrigin {
+			return RelaySite{}, fmt.Errorf("已存在相同地址的站点：%s", existing.Name)
+		}
+	}
+
 	if in.ID == "" {
 		var rb [6]byte
 		_, _ = rand.Read(rb[:])
 		in.ID = "relay-" + hex.EncodeToString(rb[:])
 		in.CreatedAt = time.Now().UnixMilli()
+		maxOrder := -1
+		for _, s := range sites {
+			if s.SortOrder > maxOrder {
+				maxOrder = s.SortOrder
+			}
+		}
+		in.SortOrder = maxOrder + 1
 	}
 
 	in.Name = name
@@ -291,6 +381,9 @@ func saveRelaySite(in RelaySite) (RelaySite, error) {
 			if in.DetectedBy == "" {
 				in.DetectedBy = sites[i].DetectedBy
 			}
+			if in.LastAutoCheckinDate == "" {
+				in.LastAutoCheckinDate = sites[i].LastAutoCheckinDate
+			}
 			sites[i] = in
 			replaced = true
 			break
@@ -305,32 +398,115 @@ func saveRelaySite(in RelaySite) (RelaySite, error) {
 	return in, nil
 }
 
-func deleteRelaySite(siteID string) error {
-	siteID = strings.TrimSpace(siteID)
-	if siteID == "" {
-		return errors.New("站点 ID 不能为空")
-	}
+func reorderRelaySites(orderedIDs []string) error {
 	relayStoreMu.Lock()
 	defer relayStoreMu.Unlock()
+	sites := loadRelaySitesLocked()
+	pos := make(map[string]int, len(orderedIDs))
+	for i, id := range orderedIDs {
+		id = strings.TrimSpace(id)
+		if id != "" {
+			if _, exists := pos[id]; !exists {
+				pos[id] = i
+			}
+		}
+	}
+	next := len(orderedIDs)
+	for i := range sites {
+		if idx, ok := pos[sites[i].ID]; ok {
+			sites[i].SortOrder = idx
+		} else {
+			sites[i].SortOrder = next
+			next++
+		}
+	}
+	return saveRelaySitesLocked(sites)
+}
+
+func markSiteAutoCheckinDate(siteID, date string) error {
+	relayStoreMu.Lock()
+	defer relayStoreMu.Unlock()
+	sites := loadRelaySitesLocked()
+	for i := range sites {
+		if sites[i].ID == siteID {
+			sites[i].LastAutoCheckinDate = date
+			return saveRelaySitesLocked(sites)
+		}
+	}
+	return nil
+}
+
+func deleteRelaySite(siteID string) error {
+	_, _, err := deleteRelaySiteOpts(siteID, false, false)
+	return err
+}
+
+func deleteRelaySiteOpts(siteID string, removeRecords, removeProviders bool) (int, int, error) {
+	siteID = strings.TrimSpace(siteID)
+	if siteID == "" {
+		return 0, 0, errors.New("站点 ID 不能为空")
+	}
+	var targetBaseURL string
+	relayStoreMu.Lock()
 	sites := loadRelaySitesLocked()
 	filtered := make([]RelaySite, 0, len(sites))
 	removed := false
 	for _, s := range sites {
 		if s.ID == siteID {
 			removed = true
+			targetBaseURL = s.BaseURL
 			continue
 		}
 		filtered = append(filtered, s)
 	}
 	if !removed {
-		return errors.New("未找到要删除的站点")
+		relayStoreMu.Unlock()
+		return 0, 0, errors.New("未找到要删除的站点")
 	}
 	if err := saveRelaySitesLocked(filtered); err != nil {
-		return err
+		relayStoreMu.Unlock()
+		return 0, 0, err
 	}
 	auths := loadRelayAuthMapLocked()
 	delete(auths, siteID)
-	return saveRelayAuthMapLocked(auths)
+	if err := saveRelayAuthMapLocked(auths); err != nil {
+		relayStoreMu.Unlock()
+		return 0, 0, err
+	}
+
+	deletedRecords := 0
+	if removeRecords {
+		var records []RelayAddedRecord
+		if b, err := os.ReadFile(relayRecordsPath()); err == nil {
+			_ = json.Unmarshal(b, &records)
+		}
+		kept := make([]RelayAddedRecord, 0, len(records))
+		for _, r := range records {
+			if r.SiteID == siteID {
+				deletedRecords++
+				continue
+			}
+			kept = append(kept, r)
+		}
+		if deletedRecords > 0 {
+			if b, err := json.MarshalIndent(kept, "", "  "); err == nil {
+				_ = writeRelayFileAtomic(relayRecordsPath(), append(b, '\n'), 0o600)
+			}
+		}
+	}
+	relayStoreMu.Unlock()
+
+	deletedProviders := 0
+	if removeProviders && targetBaseURL != "" {
+		for _, p := range provider.All() {
+			if isProviderFromSite(p, targetBaseURL) {
+				if err := provider.Delete(p.ID); err == nil {
+					deletedProviders++
+				}
+			}
+		}
+	}
+	return deletedRecords, deletedProviders, nil
 }
 
 func loadRelayRecords() ([]RelayAddedRecord, error) {
@@ -348,6 +524,22 @@ func loadRelayRecords() ([]RelayAddedRecord, error) {
 		return nil, err
 	}
 	return records, nil
+}
+
+func saveHiddenProvidersLocked(ids []string) error {
+	b, err := json.MarshalIndent(ids, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeRelayFileAtomic(relayHiddenRecordsPath(), append(b, '\n'), 0o600)
+}
+
+func loadHiddenProvidersSliceLocked() []string {
+	var ids []string
+	if b, err := os.ReadFile(relayHiddenRecordsPath()); err == nil {
+		_ = json.Unmarshal(b, &ids)
+	}
+	return ids
 }
 
 func appendRelayRecord(rec RelayAddedRecord) error {
@@ -369,23 +561,35 @@ func appendRelayRecord(rec RelayAddedRecord) error {
 	if err != nil {
 		return err
 	}
-	return writeRelayFileAtomic(relayRecordsPath(), append(b, '\n'), 0o600)
+	if err := writeRelayFileAtomic(relayRecordsPath(), append(b, '\n'), 0o600); err != nil {
+		return err
+	}
+	// If this provider was previously hidden, unhide it so the fresh import shows up.
+	if rec.ProviderID != "" {
+		ids := loadHiddenProvidersSliceLocked()
+		kept := make([]string, 0, len(ids))
+		changed := false
+		for _, id := range ids {
+			if id == rec.ProviderID {
+				changed = true
+				continue
+			}
+			kept = append(kept, id)
+		}
+		if changed {
+			_ = saveHiddenProvidersLocked(kept)
+		}
+	}
+	return nil
 }
 
 func loadRelayHiddenProviders() map[string]bool {
 	relayStoreMu.Lock()
 	defer relayStoreMu.Unlock()
 	out := make(map[string]bool)
-	b, err := os.ReadFile(relayHiddenRecordsPath())
-	if err != nil {
-		return out
-	}
-	var ids []string
-	if json.Unmarshal(b, &ids) == nil {
-		for _, id := range ids {
-			if id != "" {
-				out[id] = true
-			}
+	for _, id := range loadHiddenProvidersSliceLocked() {
+		if id != "" {
+			out[id] = true
 		}
 	}
 	return out
@@ -398,44 +602,58 @@ func deleteRelayRecord(id string) error {
 	}
 	relayStoreMu.Lock()
 	defer relayStoreMu.Unlock()
-	if strings.HasPrefix(id, "prov-") {
-		pid := strings.TrimPrefix(id, "prov-")
-		var ids []string
-		if b, err := os.ReadFile(relayHiddenRecordsPath()); err == nil {
-			_ = json.Unmarshal(b, &ids)
+	addHidden := func(pid string) error {
+		if pid == "" {
+			return nil
 		}
-		found := false
+		ids := loadHiddenProvidersSliceLocked()
 		for _, existing := range ids {
 			if existing == pid {
-				found = true
-				break
+				return nil
 			}
 		}
-		if !found && pid != "" {
-			ids = append(ids, pid)
-			b, err := json.MarshalIndent(ids, "", "  ")
-			if err != nil {
-				return err
-			}
-			return writeRelayFileAtomic(relayHiddenRecordsPath(), append(b, '\n'), 0o600)
-		}
-		return nil
+		ids = append(ids, pid)
+		return saveHiddenProvidersLocked(ids)
+	}
+	if strings.HasPrefix(id, "prov-") {
+		pid := strings.TrimPrefix(id, "prov-")
+		return addHidden(pid)
 	}
 	var records []RelayAddedRecord
 	if b, err := os.ReadFile(relayRecordsPath()); err == nil {
 		_ = json.Unmarshal(b, &records)
 	}
 	filtered := make([]RelayAddedRecord, 0, len(records))
+	var removedProviderID string
 	for _, r := range records {
-		if r.ID != id {
-			filtered = append(filtered, r)
+		if r.ID == id {
+			removedProviderID = r.ProviderID
+			continue
 		}
+		filtered = append(filtered, r)
 	}
 	b, err := json.MarshalIndent(filtered, "", "  ")
 	if err != nil {
 		return err
 	}
-	return writeRelayFileAtomic(relayRecordsPath(), append(b, '\n'), 0o600)
+	if err := writeRelayFileAtomic(relayRecordsPath(), append(b, '\n'), 0o600); err != nil {
+		return err
+	}
+	// Keep the provider hidden if no other record still references it,
+	// preventing listRelayRecords from resurrecting it as a synthetic "prov-..." item.
+	if removedProviderID != "" {
+		stillReferenced := false
+		for _, r := range filtered {
+			if r.ProviderID == removedProviderID {
+				stillReferenced = true
+				break
+			}
+		}
+		if !stillReferenced {
+			return addHidden(removedProviderID)
+		}
+	}
+	return nil
 }
 
 func relayActiveAgentsByProvider() map[string][]string {
@@ -453,14 +671,16 @@ func relayActiveAgentsByProvider() map[string][]string {
 }
 
 func isProviderFromSite(p provider.Provider, baseURL string) bool {
-	if baseURL == "" {
+	want := relayOriginOf(baseURL)
+	if want == "" {
 		return false
 	}
-	return strings.HasPrefix(p.IconFrom, baseURL) ||
-		strings.HasPrefix(p.Chat, baseURL) ||
-		strings.HasPrefix(p.Anthropic, baseURL) ||
-		strings.HasPrefix(p.Responses, baseURL) ||
-		strings.HasPrefix(p.Gemini, baseURL)
+	for _, candidate := range []string{p.IconFrom, p.Chat, p.Anthropic, p.Responses, p.Gemini} {
+		if relayOriginOf(candidate) == want {
+			return true
+		}
+	}
+	return false
 }
 
 func listRelayRecords() []RelayAddedRecord {
@@ -553,7 +773,7 @@ func importRelayKeyToMagpie(site RelaySite, auth RelayAuth, key, name, groupName
 	providerID, err := provider.Add(p)
 	if err != nil {
 		for _, existing := range provider.All() {
-			if existing.Key == key && existing.Chat == p.Chat && existing.Anthropic == p.Anthropic && existing.Responses == p.Responses && existing.Gemini == p.Gemini {
+			if existing.Key == p.Key && existing.Chat == p.Chat && existing.Anthropic == p.Anthropic && existing.Responses == p.Responses && existing.Gemini == p.Gemini {
 				providerID = existing.ID
 				changed := false
 				hasModel := false
@@ -567,22 +787,27 @@ func importRelayKeyToMagpie(site RelaySite, auth RelayAuth, key, name, groupName
 					existing.Models = append(existing.Models, model)
 					changed = true
 				}
-				// Wire balance settings if the existing provider did not have them yet.
-				if existing.BalanceURL == "" && p.BalanceURL != "" {
-					existing.BalanceURL = p.BalanceURL
-					existing.BalancePath = p.BalancePath
-					changed = true
-				}
-				if existing.BalanceToken == "" && p.BalanceToken != "" {
-					existing.BalanceToken = p.BalanceToken
-					changed = true
+				// Keep balance URL, path, token, and auth headers synced with the latest login.
+				if p.BalanceURL != "" && (existing.BalanceURL == "" || existing.BalanceURL == p.BalanceURL) {
+					if existing.BalanceURL != p.BalanceURL {
+						existing.BalanceURL = p.BalanceURL
+						changed = true
+					}
+					if p.BalancePath != "" && existing.BalancePath != p.BalancePath {
+						existing.BalancePath = p.BalancePath
+						changed = true
+					}
+					if existing.BalanceToken != p.BalanceToken {
+						existing.BalanceToken = p.BalanceToken
+						changed = true
+					}
 				}
 				if len(p.Headers) > 0 {
 					if existing.Headers == nil {
 						existing.Headers = make(map[string]string, len(p.Headers))
 					}
 					for hk, hv := range p.Headers {
-						if existing.Headers[hk] == "" {
+						if existing.Headers[hk] != hv {
 							existing.Headers[hk] = hv
 							changed = true
 						}

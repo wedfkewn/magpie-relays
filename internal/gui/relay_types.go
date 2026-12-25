@@ -84,20 +84,24 @@ func isOneAPIFamily(k RelayKind) bool {
 }
 
 type RelaySite struct {
-	ID               string    `json:"id"`
-	Name             string    `json:"name"`
-	BaseURL          string    `json:"baseUrl"`
-	Kind             RelayKind `json:"kind"`
-	KindLabel        string    `json:"kindLabel,omitempty"`
-	DetectedBy       string    `json:"detectedBy,omitempty"`
-	QuotaPerUnit     int64     `json:"quotaPerUnit,omitempty"`
-	AuthHeader       string    `json:"authHeader,omitempty"`
-	AuthUserID       string    `json:"authUserId,omitempty"`
-	RechargeURL      string    `json:"rechargeUrl,omitempty"`
-	CheckinSupported bool      `json:"checkinSupported,omitempty"`
-	LoggedIn         bool      `json:"loggedIn,omitempty"`
-	AuthMode         string    `json:"authMode,omitempty"` // "token" | "cookie" | "both"
-	CreatedAt        int64     `json:"createdAt,omitempty"`
+	ID                  string    `json:"id"`
+	Name                string    `json:"name"`
+	BaseURL             string    `json:"baseUrl"`
+	Kind                RelayKind `json:"kind"`
+	KindLabel           string    `json:"kindLabel,omitempty"`
+	DetectedBy          string    `json:"detectedBy,omitempty"`
+	QuotaPerUnit        int64     `json:"quotaPerUnit,omitempty"`
+	AuthHeader          string    `json:"authHeader,omitempty"`
+	AuthUserID          string    `json:"authUserId,omitempty"`
+	RechargeURL         string    `json:"rechargeUrl,omitempty"`
+	CheckinSupported    bool      `json:"checkinSupported,omitempty"`
+	Pinned              bool      `json:"pinned,omitempty"`
+	SortOrder           int       `json:"sortOrder,omitempty"`
+	AutoCheckin         bool      `json:"autoCheckin,omitempty"`
+	LastAutoCheckinDate string    `json:"lastAutoCheckinDate,omitempty"`
+	LoggedIn            bool      `json:"loggedIn,omitempty"`
+	AuthMode            string    `json:"authMode,omitempty"` // "token" | "cookie" | "both"
+	CreatedAt           int64     `json:"createdAt,omitempty"`
 }
 
 // RelayAuth stores site credentials strictly on disk (0600); never sent to frontend.
@@ -161,17 +165,23 @@ type RelayProfile struct {
 }
 
 type RelayCatalogModel struct {
-	Name     string   `json:"name"`
-	Platform string   `json:"platform,omitempty"`
-	Hints    []string `json:"hints,omitempty"`
+	Name            string   `json:"name"`
+	Platform        string   `json:"platform,omitempty"`
+	Hints           []string `json:"hints,omitempty"`
+	QuotaType       *int     `json:"quotaType,omitempty"`
+	ModelRatio      *float64 `json:"modelRatio,omitempty"`
+	CompletionRatio *float64 `json:"completionRatio,omitempty"`
+	ModelPrice      *float64 `json:"modelPrice,omitempty"`
 }
 
 type RelayCatalogGroup struct {
-	ID       uint64              `json:"id"`
-	Key      string              `json:"key,omitempty"`
-	Name     string              `json:"name"`
-	Platform string              `json:"platform"`
-	Models   []RelayCatalogModel `json:"models"`
+	ID          uint64              `json:"id"`
+	Key         string              `json:"key,omitempty"`
+	Name        string              `json:"name"`
+	Platform    string              `json:"platform"`
+	Ratio       *float64            `json:"ratio,omitempty"`
+	Description string              `json:"description,omitempty"`
+	Models      []RelayCatalogModel `json:"models"`
 }
 
 type RelayKeyProviderRef struct {
@@ -204,6 +214,101 @@ type RelayCreateKeyReq struct {
 	Name     string
 }
 
+type RelayUpdateKeyReq struct {
+	ID             uint64
+	Name           *string
+	Status         *string // "active" | "disabled"
+	UnlimitedQuota *bool
+	RemainQuotaUSD *float64
+	ExpiredTime    *int64 // -1 = never, >0 = unix seconds
+}
+
+type RelayPasteLoginResult struct {
+	Token        string `json:"-"`
+	Cookies      string `json:"-"`
+	UserID       string `json:"userId,omitempty"`
+	DetectedMode string `json:"detectedMode"`
+	Summary      string `json:"summary"`
+}
+
+type RelaySiteOverview struct {
+	SiteID    string              `json:"siteId"`
+	Name      string              `json:"name"`
+	Kind      RelayKind           `json:"kind"`
+	LoggedIn  bool                `json:"loggedIn"`
+	Expired   bool                `json:"expired,omitempty"`
+	Reachable *bool               `json:"reachable,omitempty"`
+	LatencyMs int64               `json:"latencyMs,omitempty"`
+	Balance   *float64            `json:"balance,omitempty"`
+	UsedQuota *float64            `json:"usedQuota,omitempty"`
+	Checkin   *RelayCheckinStatus `json:"checkin,omitempty"`
+	Error     string              `json:"error,omitempty"`
+}
+
+type RelayOverviewResult struct {
+	Sites         []RelaySiteOverview `json:"sites"`
+	TotalBalance  float64             `json:"totalBalance"`
+	TotalUsed     float64             `json:"totalUsed"`
+	LoggedInCount int                 `json:"loggedInCount"`
+	CheckinDone   int                 `json:"checkinDone"`
+	CheckinTotal  int                 `json:"checkinTotal"`
+	CheckedAt     int64               `json:"checkedAt"`
+}
+
+type RelayCheckinAllItem struct {
+	SiteID    string   `json:"siteId"`
+	Name      string   `json:"name"`
+	Status    string   `json:"status"` // "ok" | "already" | "skipped" | "error"
+	Quota     *float64 `json:"quota,omitempty"`
+	Message   string   `json:"message,omitempty"`
+	Error     string   `json:"error,omitempty"`
+	AutoSaved bool     `json:"autoSaved,omitempty"`
+}
+
+type RelayKeyTestReq struct {
+	SiteID   string `json:"siteId"`
+	ID       uint64 `json:"id"`
+	Key      string `json:"key"`
+	Platform string `json:"platform"`
+	Model    string `json:"model"`
+	Deep     bool   `json:"deep"`
+}
+
+type RelayKeyTestResult struct {
+	OK        bool   `json:"ok"`
+	Status    int    `json:"status,omitempty"`
+	LatencyMs int64  `json:"latencyMs"`
+	Model     string `json:"model,omitempty"`
+	Message   string `json:"message"`
+}
+
+type RelaySiteExportItem struct {
+	Name             string    `json:"name"`
+	BaseURL          string    `json:"baseUrl"`
+	Kind             RelayKind `json:"kind"`
+	QuotaPerUnit     int64     `json:"quotaPerUnit,omitempty"`
+	AuthHeader       string    `json:"authHeader,omitempty"`
+	RechargeURL      string    `json:"rechargeUrl,omitempty"`
+	CheckinSupported bool      `json:"checkinSupported,omitempty"`
+	Pinned           bool      `json:"pinned,omitempty"`
+	SortOrder        int       `json:"sortOrder,omitempty"`
+	AutoCheckin      bool      `json:"autoCheckin,omitempty"`
+}
+
+type RelaySiteExportBundle struct {
+	Version    int                   `json:"version"`
+	ExportedAt string                `json:"exportedAt"`
+	Sites      []RelaySiteExportItem `json:"sites"`
+}
+
+type RelaySiteImportResult struct {
+	Added   int         `json:"added"`
+	Updated int         `json:"updated"`
+	Skipped int         `json:"skipped"`
+	Errors  []string    `json:"errors,omitempty"`
+	Sites   []RelaySite `json:"sites"`
+}
+
 type RelayAddedRecord struct {
 	ID           string   `json:"id"`
 	SiteID       string   `json:"siteId,omitempty"`
@@ -225,6 +330,7 @@ type RelayAdapter interface {
 	RevealKey(site RelaySite, auth RelayAuth, id uint64) (string, error)
 	CreateKey(site RelaySite, auth RelayAuth, req RelayCreateKeyReq) (string, error)
 	RenameKey(site RelaySite, auth RelayAuth, id uint64, name string) error
+	UpdateKey(site RelaySite, auth RelayAuth, req RelayUpdateKeyReq) error
 	DeleteKey(site RelaySite, auth RelayAuth, id uint64) error
 	Checkin(site RelaySite, auth RelayAuth) (*RelayCheckinStatus, error)
 	ProviderConfig(site RelaySite, auth RelayAuth, key, name, groupName, platform, model string) provider.Provider
