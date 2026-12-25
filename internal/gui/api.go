@@ -2337,6 +2337,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 	maskingRoutes(mux)
 	artifactRoutes(mux)
 	builtinRoutes(mux)
+	relayRoutes(mux, w)
 	mux.HandleFunc("GET /api/settings", func(rw http.ResponseWriter, r *http.Request) {
 		access.MigrateLegacyLANKeyBestEffort()
 		writeJSON(rw, settingsState())

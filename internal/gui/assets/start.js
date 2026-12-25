@@ -10,7 +10,7 @@ navHides(); // the pages built-in plugins switched off have, from boot.js
 // leaves out, or one there is no longer, gives way to the first page. In
 // gateway mode that is Providers, Agents too while it stays (no agents here).
 // the pages the window can open on besides the first (Agents)
-const OPEN_VIEWS = ["providers", "plugins", "settings", ...magpie.pages()];
+const OPEN_VIEWS = ["providers", "relays", "plugins", "settings", ...magpie.pages()];
 // a page's button pressed before app.js was there (layout.js) is what the
 // reader asked for last: the window opens on it, not on the address's page or
 // the one kept, and the address names it from then on (show)
