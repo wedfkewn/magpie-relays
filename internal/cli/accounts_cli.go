@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"fmt"
 	"os"
 	"runtime"
 	"slices"
@@ -21,6 +20,7 @@ import (
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/settings"
 	"github.com/yetone/magpie/internal/termsafe"
+	fmt "github.com/yetone/magpie/internal/termsafe/termfmt"
 )
 
 // accountsCmd: `magpie accounts [agent] [--json]`, `magpie accounts add <agent>`,
@@ -653,7 +653,7 @@ var agyTUI = struct {
 		if !plugin.HasBun() {
 			fmt.Println(muted.Render("Downloading Bun " + plugin.BunInUse() + ", which plugins run on…"))
 		}
-		if _, err := provider.AddPlugin(ctx, provider.AgyTUIPackage); err != nil {
+		if _, err := addChecked(ctx, provider.AgyTUIPackage, false); err != nil {
 			return err
 		}
 		provider.HandOver(ctx, false)

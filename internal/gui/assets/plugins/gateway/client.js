@@ -75,6 +75,7 @@ function renderGatewayLoading() {
 }
 
 function renderGatewayView() {
+  if (gatewayHeld(renderGatewayView)) return;
   const page = $("#view-gateway");
   page.classList.remove("loading");
   page.removeAttribute("aria-busy");
@@ -128,11 +129,10 @@ function renderGatewayOwn() {
     } catch (err) { status(t(err.message), "err"); }
     renderGatewayOwn();
   }) : [];
-  const r = el("div", "row pref"), who = el("div", "who"), go = el("button", "text", t("Settings") + " › " + $("#setTab-network").textContent);
-  who.append(el("div", "name", t("Port, allowed addresses and model ids")));
+  const r = el("div", "row pref"), go = el("button", "text", t("Settings") + " › " + $("#setTab-network").textContent);
   go.type = "button";
   go.onclick = (e) => openSettingsAt(e, "network", "#portList .row");
-  r.append(who, go);
+  r.append(go);
   box.replaceChildren(...rows, r);
 }
 
@@ -374,6 +374,12 @@ function renderGatewayLan() {
   choice.setAttribute("role", "group");
   choice.setAttribute("aria-label", t("Share on local network"));
   head.append(el("div", "name grow", t("Share on local network")), choice);
+  // on by MAGPIE_ADDR, not by this switch: held, as Settings holds it
+  // and says why, which a finger can't hover for: a tap says it at the foot
+  if (prefs?.onNetwork && !prefs.lan) {
+    head.title = lanHeld(prefs, choice);
+    head.onpointerup = (e) => { if (e.pointerType === "touch") status(head.title); };
+  }
   box.append(head);
   const list = el("div", "gw-urls");
   const line = (label, url) => {
@@ -562,9 +568,12 @@ const langs4 = () => [["shell", snipWin() ? "PowerShell" : "Shell"], ["curl", "c
 // id brackets ([1m]) that zsh would glob; a comma would make PowerShell
 // pass a list.
 const plainWord = /^[\w%+=:./-]+$/;
-const shQuote = (s) => (plainWord.test(s) ? s : `'${s.replaceAll("'", `'\\''`)}'`);
+// in '…' fish takes \' for a quote and \\ for one \, where sh doesn't: such a \
+// goes outside the quotes, as every ' does
+const shIn = (s) => s.replace(/'|\\(?=['\\]|$)/g, "'\\$&'");
+const shQuote = (s) => (plainWord.test(s) ? s : `'${shIn(s)}'`);
 // in "…" for a header's spaces, unless it holds what bash expands there
-const shHeader = (s) => (/[$`"\\!]/.test(s) ? `'${s.replaceAll("'", `'\\''`)}'` : `"${s}"`);
+const shHeader = (s) => (/[$`"\\!]/.test(s) ? `'${shIn(s)}'` : `"${s}"`);
 const psQuote = (s) => (plainWord.test(s) ? s : `'${s.replace(/['‘’‚‛]/g, "$&$&")}'`);
 // "…" as the C runtime splits a command line: \" for a quote, and the
 // backslashes before one doubled
@@ -582,7 +591,7 @@ function curlSnippet({ url, headers, body }) {
   // the shell has is still put in there; a key would have to hold both.)
   if (snipWin() && headers.some((h) => h.includes('"'))) return `@'\n${body}\n'@ | curl.exe --%${g} ${winArg(url)} ${headers.map((h) => `-H ${winArg(h)}`).join(" ")} --data-binary "@-"`;
   if (snipWin()) return `@'\n${body}\n'@ | curl.exe${g} ${psQuote(url)} \`\n${headers.map((h) => `  -H ${psHeader(h)} \``).join("\n")}\n  --data-binary "@-"`;
-  return `curl${g} ${shQuote(url)} \\\n${headers.map((h) => `  -H ${shHeader(h)} \\`).join("\n")}\n  -d '${body.replaceAll("'", `'\\''`).replaceAll("\n", "\n      ")}'`;
+  return `curl${g} ${shQuote(url)} \\\n${headers.map((h) => `  -H ${shHeader(h)} \\`).join("\n")}\n  -d '${shIn(body).replaceAll("\n", "\n      ")}'`;
 }
 
 function envSnippet(vars) {
@@ -611,12 +620,13 @@ function gatewayModels() {
   // no reasoning field (reasonless) offers none
   const offered = (m) => m.reasonless ? [] : m.kept?.length || m.given ? m.kept || [] : m.efforts || [];
   // a provider kept only for routing groups (p.unlisted) and a model kept
-  // out of standalone lists by a group listing alone (p.keptBy) aren't
+  // out of standalone lists by a group listing alone (p.keptBy) or left by
+  // its provider to the groups it is in (p.leftTo) aren't
   // listed standalone by /v1/models either (akic404 on Discord)
   for (const p of providers.providers) {
     if (p.off || p.unlisted) continue;
-    const keptBy = p.keptBy || {};
-    for (const m of p.models) if (m.on && !keptBy[m.id]?.length) out.push({ id: `${p.id}/${m.id}`, name: m.name, provider: p, context: m.context, output: m.output, efforts: offered(m), images: !!m.images, inputs: m.inputs || [] });
+    const keptBy = p.keptBy || {}, leftTo = p.leftTo || {};
+    for (const m of p.models) if (m.on && !keptBy[m.id]?.length && !leftTo[m.id]) out.push({ id: `${p.id}/${m.id}`, name: m.name, provider: p, context: m.context, output: m.output, efforts: offered(m), images: !!m.images, inputs: m.inputs || [] });
   }
   return out;
 }
@@ -1230,7 +1240,7 @@ magpie.plugin("gateway", (ctx) => {
       const json = (a) => JSON.stringify(a, (k, v) => (k === "seen" ? undefined : v));
       const same = (a, b) => json(a) === json(b);
       if (was && !$("#view-gateway").classList.contains("loading") && same({ ...was, gateway: { ...was.gateway, calls: 0 } }, { ...providers, gateway: { ...providers.gateway, calls: 0 } })) {
-        if (!same(was.gateway.calls, providers.gateway.calls)) renderActivity();
+        if (!same(was.gateway.calls, providers.gateway.calls) && !gatewayHeld(renderActivity)) renderActivity();
       } else renderGatewayView();
       // other computers' agents are asked again when drawn the same too
       if (gatewayHides("agents")) remoteAgentsAt($("#gatewayKeysBlock"));

@@ -5,9 +5,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
-	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -17,8 +18,8 @@ import (
 
 // The commands a desktop page runs with Full Computer Access. They last
 // while the viewer allows it and has the page open: taking the access back,
-// deleting the artifact or closing its last tab ends them, with what they
-// started.
+// deleting the artifact, closing its last tab or quitting magpie ends them,
+// with what they started.
 const (
 	desktopProcsMost = 64      // commands a page has running at most
 	desktopExecMost  = 8 << 20 // bytes of each of exec's outputs kept
@@ -44,6 +45,7 @@ type desktopProc struct {
 	ptyHandle desktopPTYHandle // non-nil on Windows when backed by ConPTY
 	tree      *proc.Tree       // nil until it has started
 	ended     bool             // killed, maybe before it started
+	over      chan struct{}    // closed once it has ended, or never started
 }
 
 // hold keeps a place for a command under key, or answers why it can't.
@@ -56,7 +58,7 @@ func (st *desktopState) hold(key string) (*desktopProc, map[string]any) {
 	if len(st.procs) >= desktopProcsMost {
 		return nil, desktopErr("EAGAIN", "this page has too many processes running")
 	}
-	dp := &desktopProc{}
+	dp := &desktopProc{over: make(chan struct{})}
 	st.procs[key] = dp
 	st.look()
 	return dp, nil
@@ -78,8 +80,44 @@ func (st *desktopState) started(dp *desktopProc, tree *proc.Tree, stdin io.Write
 
 func (st *desktopState) drop(key string) {
 	st.mu.Lock()
-	delete(st.procs, key)
-	st.mu.Unlock()
+	defer st.mu.Unlock()
+	if dp := st.procs[key]; dp != nil {
+		delete(st.procs, key)
+		close(dp.over)
+	}
+}
+
+// stopDesktopCommands kills every page's commands and returns what closes as
+// each ends: the magpie they run in is ending, on macOS and Linux they would
+// go on without it, and no page could reach them then. A key, a tray icon
+// and the Dock's badge are the app's own and go with it.
+func stopDesktopCommands() (over []<-chan struct{}) {
+	desktopStatesMu.Lock()
+	all := slices.Collect(maps.Values(desktopStates))
+	desktopStatesMu.Unlock()
+	for _, st := range all {
+		st.mu.Lock()
+		for _, dp := range st.procs {
+			over = append(over, dp.over)
+		}
+		st.mu.Unlock()
+		st.kill("")
+	}
+	return over
+}
+
+// endDesktopCommands is stopDesktopCommands, waited for until ctx ends: it
+// returns how many commands still run then.
+func endDesktopCommands(ctx context.Context) int {
+	all := stopDesktopCommands()
+	for i, over := range all {
+		select {
+		case <-over:
+		case <-ctx.Done():
+			return len(all) - i
+		}
+	}
+	return 0
 }
 
 // kill ends the command at key, or every one with key "".
@@ -219,10 +257,7 @@ func desktopProcEnv(opts map[string]any, pty bool, cols, rows int) []string {
 func (st *desktopState) spawn(args []any, pty bool) map[string]any {
 	id, bin := argStr(args, 0), argStr(args, 1)
 	if bin == "" && pty {
-		bin = "/bin/sh"
-		if runtime.GOOS == "windows" {
-			bin = "cmd.exe"
-		}
+		bin, _ = desktopShell()
 	}
 	if id == "" || bin == "" || strings.ContainsRune(id, 0) {
 		return desktopErr("EINVAL", "spawn requires id and command")
@@ -246,6 +281,7 @@ func (st *desktopState) spawn(args []any, pty bool) map[string]any {
 	if opts != nil {
 		cmdDir, _ = opts["cwd"].(string)
 	}
+	bin = desktopBin(bin, cmdDir)
 	env := desktopProcEnv(opts, pty, cols, rows)
 
 	// On Windows, attach directly to a native ConPTY (CreatePseudoConsole).
@@ -406,10 +442,7 @@ func (st *desktopState) exec(ctx context.Context, args []any) map[string]any {
 		return no
 	}
 	defer st.drop(key)
-	bin, flag := "/bin/sh", "-c"
-	if runtime.GOOS == "windows" {
-		bin, flag = "cmd.exe", "/C"
-	}
+	bin, flag := desktopShell()
 	cmd := proc.CommandContext(context.Background(), bin, flag, line)
 	cmd.Dir, _ = opts["cwd"].(string)
 	stdout, stderr := &cappedOutput{most: desktopExecMost}, &cappedOutput{most: desktopExecMost}

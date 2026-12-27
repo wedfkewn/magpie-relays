@@ -263,7 +263,7 @@ func SetSwitchOnly(id string, on bool) error {
 // Code configurations saved before the choice existed (#8542; Claude's,
 // xiaoyumuxi on Discord) had none, and keep #1907's automatic switch.
 // agy keeps its off-by-default choice (#1908).
-func (p Provider) AutoSwitchOn() bool {
+func (p *Provider) AutoSwitchOn() bool {
 	if slices.Contains(switchedAgents, p.ID) {
 		return !p.AutoSwitchSet || p.AutoSwitch
 	}
@@ -275,7 +275,7 @@ func (p Provider) AutoSwitchOn() bool {
 // the user turn it off here; outside it the switch is KeepLogin, and the
 // ordinary failover and sign-in rules are unchanged.
 func autoSwitchOn(agent string) bool {
-	for _, p := range storedFile().Providers {
+	for _, p := range storedProviders() {
 		if p.ID == agent {
 			return !p.SwitchOnly || p.AutoSwitchOn()
 		}
@@ -1413,6 +1413,14 @@ type landing struct {
 	alone bool
 }
 
+// allowancesBegan is the generation allowances asked for now are of, for
+// landing.began: a reading made by name since stands over them.
+func allowancesBegan() uint64 {
+	usedCache.Lock()
+	defer usedCache.Unlock()
+	return usedCache.generation
+}
+
 // landAllowances takes readings of agent's accounts into the allowances
 // known, and tells the hooks what they found.
 func landAllowances(agent string, readings map[string]SubscriptionQuota, states map[string]readState, l landing) {
@@ -1465,6 +1473,7 @@ func landAllowances(agent string, readings map[string]SubscriptionQuota, states 
 		c.read[key] = st
 	}
 	var renewed, restarts, credits []string
+	moved := map[string][]time.Time{}
 	eased := map[string]func(string) bool{}
 	for user, a := range all {
 		key := agent + "/" + strings.ToLower(user)
@@ -1505,6 +1514,8 @@ func landAllowances(agent string, readings map[string]SubscriptionQuota, states 
 			}
 			if a.startedAgain(was.a, was.at, l.share, now) {
 				restarts = append(restarts, user)
+			} else if gone := a.movedFrom(was.a, l.share, now); len(gone) > 0 {
+				moved[user] = gone
 			}
 			if a.OnCredits() && !was.a.OnCredits() {
 				// credits it was not read to hold: bought once
@@ -1573,6 +1584,9 @@ func landAllowances(agent string, readings map[string]SubscriptionQuota, states 
 	}
 	for _, user := range restarts {
 		tellStarted(agent, user)
+	}
+	for user, was := range moved {
+		tellMoved(agent, user, was)
 	}
 	for user, room := range eased {
 		tellEased(agent, user, room)
@@ -1743,6 +1757,32 @@ var startedHooks struct {
 	fs []func(agent, user string)
 }
 
+// OnMoved has f told when a reading finds a window started again before
+// the reset it last had, though it wasn't read full then
+// (Allowance.movedFrom): was are the resets those windows had. A refusal
+// that named one of them was for a window that has ended; any other
+// refusal's word stands. agent and user are OnRenewed's.
+func OnMoved(f func(agent, user string, was []time.Time)) {
+	movedHooks.Lock()
+	movedHooks.fs = append(movedHooks.fs, f)
+	movedHooks.Unlock()
+}
+
+var movedHooks struct {
+	sync.Mutex
+	fs []func(agent, user string, was []time.Time)
+}
+
+// tellMoved tells those OnMoved asked.
+func tellMoved(agent, user string, was []time.Time) {
+	movedHooks.Lock()
+	fs := movedHooks.fs
+	movedHooks.Unlock()
+	for _, f := range fs {
+		f(agent, user, was)
+	}
+}
+
 // OnEased has f told when a reading finds an account's window clearly
 // roomier than the last did (Allowance.eased) while not telling it
 // renewed, or when a reading the user asked for finds room in an account
@@ -1884,10 +1924,18 @@ func forgetAllowance(agent, user string) {
 // allowance rather than trust what it last said, or what a reading out
 // now, asked before, comes back with: the account just answered that it
 // has run out.
-func StaleAllowance(agent, user string) {
+func StaleAllowance(agent, user string) { staleAllowance(agent, user, true) }
+
+// allowanceHeard is StaleAllowance for a Claude account a reply told
+// something of, or a warm-up just ran on: with allowances read only when
+// asked, what was heard is taken in and Claude Code's /usage isn't run for
+// it. Every reply's headers had it run each few minutes there.
+func allowanceHeard(user string) { staleAllowance("claude", user, false) }
+
+func staleAllowance(agent, user string, refused bool) {
 	key := agent + "/" + strings.ToLower(user)
 	if readsAsked() {
-		markStaleRead(agent, user) // read though allowances are read only when asked (#1518)
+		markStaleRead(agent, user, refused) // read though allowances are read only when asked (#1518)
 	}
 	loginUsageCache.Lock()
 	delete(loginUsageCache.m, key)

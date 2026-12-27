@@ -387,6 +387,7 @@ button.row.lib-hubfolded:hover { background: var(--pill); }
 
 /* the sets of shared instructions, each switched on or off */
 .lib-sets .lib-cardhead { padding-bottom: 8px; }
+.lib-cardhead .lib-updall { height: 24px; padding: 0 9px; font-size: 12px; flex: none; }
 .lib-set.on .name { font-weight: calc(600 + var(--ui-shift, 0)); }
 /* a set's name gives way to its chips, with All ahead of them, so its
    switch and chevron stay on the row's line in a narrow window; empty tags
@@ -394,7 +395,10 @@ button.row.lib-hubfolded:hover { background: var(--pill); }
    expanded set so the chips, switch and chevron fit on one line (#10814) */
 .lib-set > .lib-tags:empty { display: none; }
 .lib-set.with-agents > .who { flex-basis: 0; }
+/* the Default can't be deleted, and its chips stand under the others' */
+.lib-set > .lib-rowacts { min-width: 26px; }
 @media (max-width: 560px) {
+  .lib-cardhead .lib-byagent + .note { display: none; }
   .lib-set.with-agents > .who { min-width: min(140px, 24%); }
   .lib-set > .lib-rowacts { display: none; }
 }
@@ -1106,6 +1110,8 @@ input.lib-setname.lib-subname:disabled { opacity: .65; cursor: not-allowed; }
   body.web #view-library .row-head.lib-skillshead:has(> .lib-skillq) > .grow { display: block; flex: 1 0 100%; height: 0; margin: -4px 0; }
   body.web #view-library .row-head:is(.lib-skillshead, .lib-serverhead) input.lib-skillq { min-height: 0; height: 32px; padding: 0 9px; border-radius: 8px; flex: 1 1 130px; max-width: none; }
   body.web #view-library .row-head:is(.lib-skillshead, .lib-serverhead) .lib-updall { position: relative; min-height: 0; height: 32px; padding: 0 10px; border-radius: 8px; font-size: 13px; }
+  body.web #view-library .lib-cardhead .lib-updall { position: relative; min-height: 0; height: 32px; padding: 0 10px; border-radius: 8px; font-size: 13px; }
+  body.web #view-library .lib-cardhead .lib-updall::before { content: ""; position: absolute; left: 0; right: 0; top: -6px; bottom: -6px; }
   body.web #view-library .row-head:is(.lib-skillshead, .lib-serverhead) .lib-barmore { padding: 0 8px; }
   body.web #view-library .row-head:is(.lib-skillshead, .lib-serverhead) .lib-updall::before { content: ""; position: absolute; left: 0; right: 0; top: -6px; bottom: -6px; }
   body.web .lib-server > .lib-test { position: relative; min-height: 0; height: 28px; padding: 0 8px; border-radius: 7px; font-size: 12px; }
@@ -1326,6 +1332,10 @@ input.lib-setname.lib-routername { width: min(220px, 100%); }
 .lib-pldetail p { font-size: 12.5px; line-height: 1.5; }
 .lib-pldetail .lib-plgroup > summary { cursor: pointer; font-size: 12.5px; color: var(--fg-2); }
 .lib-pldetail .lib-plgroup .lib-plnames { margin-top: 4px; font-size: 12px; }
+.lib-plpick .lib-plclaude { font-size: 12px; color: var(--fg-2); margin-top: 2px; }
+.lib-plpick .lib-plclaude > summary { cursor: pointer; }
+.lib-plown { margin-top: 6px; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.lib-plown > .mono { color: var(--fg-2); }
 .lib-pldetail .lib-plnames, .lib-pldetail .lib-plsource { white-space: normal; overflow-wrap: anywhere; }
 .lib-subagentedit .lib-menu { max-width: 100%; height: 28px; color: var(--fg); }
 .lib-subagentedit .lib-menu > span:first-child { overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; white-space: nowrap; }
@@ -1617,7 +1627,7 @@ input.lib-memq:focus, input.lib-memtags:focus, input.lib-memwhy:focus { border-c
 .art-foot[hidden] { display: none; }
 .art-guidebtn { font-size: 12px; color: var(--muted); }
 .art-empty.art-guide { padding: 14px 16px; border: 1px solid var(--line); border-radius: 11px; background: var(--card); width: 100%; }
-.art-dialog { border: 1px solid var(--line); border-radius: 12px; padding: 0; background: var(--bg); color: var(--fg); box-shadow: var(--shadow); width: min(380px, calc(100vw - 24px)); max-width: 100%; }
+.art-dialog { margin: auto; border: 1px solid var(--line); border-radius: 12px; padding: 0; background: var(--bg); color: var(--fg); box-shadow: var(--shadow); width: min(380px, calc(100vw - 24px)); max-width: 100%; }
 .art-dialog::backdrop { background: rgba(0, 0, 0, .35); }
 .art-dbox { display: flex; flex-direction: column; gap: 10px; padding: 16px; }
 .art-dbox h3 { margin: 0; font-size: 14px; font-weight: calc(600 + var(--ui-shift, 0)); }
@@ -1625,6 +1635,16 @@ input.lib-memq:focus, input.lib-memtags:focus, input.lib-memwhy:focus { border-c
 .art-din:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent); }
 .art-dhint { margin: -4px 0 0; font-size: 11.5px; color: var(--muted); }
 .art-dacts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+.art-shrow { display: flex; flex-direction: column; gap: 6px; padding: 10px 0; border-top: 1px solid var(--line); }
+.art-shtop { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 26px; }
+.art-shtop b { font-size: 12.5px; font-weight: calc(600 + var(--ui-shift, 0)); }
+.art-shlink { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px; color: var(--fg-2); }
+.art-shlink span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
+.art-shrow .art-dhint { margin: 0; line-height: 1.45; }
+.art-shrow > .art-qbtn { align-self: flex-start; }
+.art-share-dlg .art-dbox { gap: 0; }
+.art-share-dlg h3 { margin-bottom: 12px; overflow-wrap: anywhere; }
+.art-share-dlg .art-dacts { margin-top: 0; padding-top: 10px; border-top: 1px solid var(--line); }
 .art-srows { display: flex; flex-direction: column; gap: 8px; }
 .art-srow { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border-radius: 8px; background: var(--card-2); }
 .art-sinfo { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
@@ -1803,7 +1823,7 @@ button.row.lib-mcpfailrow:focus-visible { outline: 2px solid var(--accent); outl
 
 /* The tray panel's newest artifacts (panelart.js), its Artifacts tab:
    rows as tall as the agents', the glyph where their icon is */
-.panel-art { flex: none; display: flex; flex-direction: column; gap: 4px; padding: 0 0 6px; }
+.panel-art { flex: none; display: flex; flex-direction: column; gap: 4px; }
 .panel-art[hidden] { display: none; }
 .panel-art .row-head { padding: 0 2px 0 4px; }
 .panel-art .pa-all { flex: none; margin-left: auto; }
@@ -1823,6 +1843,11 @@ button.row.lib-mcpfailrow:focus-visible { outline: 2px solid var(--accent); outl
 .lib-scantitle { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12.5px; }
 .lib-scantitle b { font-weight: calc(600 + var(--ui-shift, 0)); }
 .lib-scanremove { flex: none; }
+/* the warnings of an install nobody was shown yet (askInstall): the list
+   scrolls, its question and buttons stay */
+.lib-installask[open] { display: flex; flex-direction: column; gap: 12px; width: min(520px, calc(100vw - 32px)); }
+.lib-installask h2, .lib-installask .bar { flex: none; margin: 0; }
+.lib-installask .lib-scanbox { flex: 0 1 auto; min-height: 96px; overflow-y: auto; overscroll-behavior: contain; }
 .lib-scanlist { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .lib-scanlist[hidden] { display: none; }
 .lib-scanitem { display: flex; flex-direction: column; gap: 3px; min-width: 0; padding: 6px 8px; border-radius: 8px; background: var(--card-2); }
@@ -1855,8 +1880,15 @@ button.lib-scanat { cursor: pointer; transition: color .15s ease; }
 /* a found server's row keeps its buttons beside its name at every width: its
    check's tag, on a line of its own there, is cut short (its title says it
    whole) rather than run under them */
-.lib-row:is(.lib-foundserver, .lib-newfound-row, .lib-projhead, .lib-projownrow) .name > .lib-scantag { display: inline-block; max-width: calc(100% - 7px); line-height: 17px; overflow: var(--line-clip, hidden); text-overflow: ellipsis; vertical-align: middle; }
-.lib-row:is(.lib-foundserver, .lib-newfound-row, .lib-projhead, .lib-projownrow) .name > .lib-scantag::before { display: inline-block; margin-right: 5px; vertical-align: 1px; }
+.lib-row:is(.lib-foundserver, .lib-newfound-row, .lib-projhead, .lib-projownrow, .lib-projclaude) .name > .lib-scantag { display: inline-block; max-width: calc(100% - 7px); line-height: 17px; overflow: var(--line-clip, hidden); text-overflow: ellipsis; vertical-align: middle; }
+.lib-row:is(.lib-foundserver, .lib-newfound-row, .lib-projhead, .lib-projownrow, .lib-projclaude) .name > .lib-scantag::before { display: inline-block; margin-right: 5px; vertical-align: 1px; }
+/* a plugin an agent installed: beside its name on the line under the part's,
+   on a line of its own when it doesn't fit there */
+.lib-native .lib-src:has(> .lib-scantag) { flex-wrap: wrap; row-gap: 4px; }
+.lib-native .lib-src:has(> .lib-scantag) > .lib-srcbits { flex: 0 1 auto; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.lib-native .lib-src:has(> .lib-scantag) .lib-srcpick { text-align: start; white-space: normal; }
+.lib-src > .lib-scantag { display: block; flex: 0 1 auto; min-width: 0; height: 17px; line-height: 17px; padding: 0 6px; font-size: 10.5px; font-weight: calc(500 + var(--ui-shift, 0)); overflow: var(--line-clip, hidden); text-overflow: ellipsis; }
+.lib-src > .lib-scantag::before { display: inline-block; margin-right: 5px; vertical-align: 1px; }
 /* skills outside the library, by their tag: where each is, what was found */
 .lib-foundchecks { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .lib-foundchecks .lib-scanbox + .lib-scanbox { margin-top: 6px; }
@@ -1889,6 +1921,7 @@ button.lib-scanat { cursor: pointer; transition: color .15s ease; }
 .art-quick[hidden] { display: none; }
 .art-qbtn { height: 26px; padding: 0 10px; border-radius: 7px; border: 1px solid var(--line); background: var(--card); color: var(--fg-2); font-size: 12px; cursor: pointer; }
 .art-qbtn:hover { color: var(--fg); border-color: var(--fg-3, var(--line)); }
+.art-qbtn:disabled { opacity: .45; cursor: default; }
 .art-tplgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; margin: 6px 0 12px; }
 .art-tpl { display: flex; flex-direction: column; gap: 3px; text-align: start; padding: 10px; border-radius: 9px; border: 1px solid var(--line); background: var(--card-2); color: var(--fg); cursor: pointer; }
 .art-tpl:hover { border-color: var(--accent); }

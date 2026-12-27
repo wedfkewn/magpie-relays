@@ -141,7 +141,7 @@ export const PARTNERS = [
     },
     langs: ["zh", "en"],
     from: "2026-10-26T00:00:00+08:00",
-    until: "2026-12-26T00:00:00+08:00",
+    until: "2027-01-28T00:00:00+08:00",
   },
   {
     id: "fastai",
@@ -159,6 +159,23 @@ export const PARTNERS = [
     },
     from: "2026-10-26T00:00:00+08:00",
     until: "2026-12-26T00:00:00+08:00",
+  },
+  {
+    id: "ccodes",
+    name: "Ccode-AI",
+    chat: "https://www.ccodes.dev/v1",
+    responses: "https://www.ccodes.dev/v1",
+    anthropic: "https://www.ccodes.dev",
+    keysUrl: "https://www.ccodes.dev/user/apikey",
+    website: "https://www.ccodes.dev",
+    iconUrl: "https://usemagpie.ai/img/partner-ccodes.png",
+    notes: {
+      en: "One API for AI models, with 6% VAT invoices",
+      zh: "AI 模型统一接入与调度，支持 6% 增值税专票",
+      "zh-TW": "AI 模型統一接入與調度，支援 6% 增值稅專票",
+    },
+    from: "2026-12-27T00:00:00+08:00",
+    until: "2027-01-28T00:00:00+08:00",
   },
   {
     id: "gray",
@@ -215,5 +232,19 @@ export const PARTNERS = [
     },
     from: "2026-12-24T00:00:00+08:00",
     until: "2027-01-25T00:00:00+08:00",
+  },
+  {
+    id: "aihubmix-cloud",
+    name: "AIHubMix Cloud",
+    plugin: "@aihubmix/magpie-cloud",
+    website: "https://aihubmix.com/cloud?utm_source=magpie&utm_medium=plugin&utm_content=sheet_homepage",
+    iconUrl: "https://usemagpie.ai/img/partner-aihubmix-cloud.png",
+    notes: {
+      en: "Claude and GPT 90% off, coding plan built in",
+      zh: "1 折用 Claude 与 GPT，内置 Coding Plan",
+      "zh-TW": "1 折用 Claude 與 GPT，內建 Coding Plan",
+    },
+    from: "2026-12-26T00:00:00+08:00",
+    until: "2027-01-27T00:00:00+08:00",
   },
 ];

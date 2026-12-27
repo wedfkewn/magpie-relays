@@ -278,7 +278,7 @@ func (s *Server) imageMCPCall(r *http.Request, m mcpMessage) (any, map[string]an
 // imageGenOff is the tools' answer while Settings turned image generation
 // off, which turns video off with it.
 func imageGenOff() (map[string]any, bool) {
-	if settings.Shared().ImageGen != "off" {
+	if settings.Ref().ImageGen != "off" {
 		return nil, false
 	}
 	return toolResult("Image generation is off in magpie: pick a model for it in Settings → Models → Images → Image generation", true), true
@@ -402,6 +402,7 @@ func (s *Server) imageMCPDrawn(rec *replyRecorder, key, base, tier string) map[s
 	var content []any
 	var urls, lost, revised, pixels []string
 	var files []MadeFile
+	var fetched AnswerImages
 	for i, d := range out.Data {
 		var img []byte
 		mt := d.Mime
@@ -415,7 +416,7 @@ func (s *Server) imageMCPDrawn(rec *replyRecorder, key, base, tier string) map[s
 			out.Data[i].B64 = "" // each image's base64 goes as it is decoded
 		case d.URL != "":
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-			img, mt, err = FetchImage(ctx, PublicClient(), d.URL)
+			img, mt, err = fetched.Fetch(ctx, PublicClient(), d.URL)
 			cancel()
 			if err != nil {
 				lost = append(lost, fmt.Sprintf("image %d was drawn but couldn't be downloaded (%v); the vendor keeps it at %s for a while: download it from there", i+1, err, d.URL))

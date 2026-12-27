@@ -333,7 +333,8 @@ line (`toolChoiceAsk`) name it as the run was offered it.
 in `toolStart`, for streamed and whole messages, and in `mcpCall` (#2649).
 `tuitools.RunMCP` likewise reports `serverInfo.name = "tools"`; bridge
 internal fallback tools (`waitTool = "tool_wait"`, `web_search_2`,
-`web_fetch_2`), temp folders (`claude-work[-<uid>]`, `claude-run-*`,
+`web_fetch_2`), temp folders (`claude-work[-<n>]`, n being the uid, or
+the account's number on Windows with `%TEMP%` on a drive, `claude-run-*`,
 `claude-images-*`, `claude-tap-*`, `claude-wsl-*`, `claude-preload-*`,
 `tui-tools-*`), and child environments (`cleanClaudeEnvTTL` and
 `claudetui.childEnv` strip all `MAGPIE_*` variables) carry no `magpie`
@@ -2746,7 +2747,10 @@ stuck no other is started (`TestTreeRSSHungListingHoldsNoCaller`). Every
 which returns when its time runs out whether or not the tool has ended,
 and answers the same question with an error while it hasn't
 (`TestAskReturnsPastAToolThatDoesntEnd`,
-`TestProcessToolsGoThroughAsk`). The whole
+`TestProcessToolsGoThroughAsk`). On Linux what runs is read from `/proc`
+instead (`proc.List`, `Family`, `Matching`): a container's image often has
+no `ps` or `pgrep`, magpie's own among them, and every listing failed there
+(hanzai on Discord; `TestListsProcessesWithoutPs`). The whole
 tree counts because an interactive run's command is `magpie
 claude-tui-helper`, with the claude that holds the memory under it: read
 alone, the helper's few MiB kept a bloated claude idle turn after turn.
@@ -2776,9 +2780,10 @@ in magpie's log.
 Claude Code tells its model the folder it runs in as the "Primary working
 directory". A run has no tools of its own: the client's run in the
 client's folder. Run in magpie's shared work folder (`claudeWorkDir`,
-`<tmp>/claude-work-<uid>`), the model was told that folder. It then
-wrote the client's files there, through the client's own tools, while the
-client's own prompt named another folder. Under a real Claude Code client,
+`<tmp>/claude-work-<uid>`, plain `claude-work` in a Windows profile), the
+model was told that folder. It then wrote the client's files there,
+through the client's own tools, while the client's own prompt named
+another folder. Under a real Claude Code client,
 `pelican.html` landed in magpie's folder.
 
 A run therefore starts in the folder the caller names. `clientWorkDir`
